@@ -42,7 +42,12 @@ module MADAM_SPORT
 	output             FIELD,
 	output             V480,
 	output reg [23: 0] DBG_VCURR,		//debug overlay: current-line address of a display list entry that loads one
-	output reg         DBG_VCURR_STB
+	output reg         DBG_VCURR_STB,
+	output reg [10: 0] DBG_LS_T,		//line check: VCE counts from a line's start request (HCOUNT 1469) to its second start transfer
+	output reg         DBG_LS_STB,		//line check: one clock when DBG_LS_T is final
+	output reg         DBG_LS_LATE,		//line check: that transfer came after the line's shifting started
+	output             DBG_LS_RUN,		//line check v5: a line's start request waits for its second start transfer
+	output      [ 9:0] DBG_VCNT		//line check v6: the line counter (VCOUNT)
 	
 `ifdef DEBUG
 	                   ,
@@ -354,6 +359,46 @@ module MADAM_SPORT
 		end
 	end
 	
+	//line check (debug overlay): VCE counts from a line's start request to its second start transfer (VID_CURR1). A request
+	//that comes while the previous one still waits gives 7FF (that line got no transfer before the next request).
+	bit          LC_RUN,LC_CT_OLD;
+	bit  [10: 0] LC_CNT;
+	always @(posedge CLK or negedge RST_N) begin
+		if (!RST_N) begin
+			{LC_RUN,LC_CT_OLD} <= '0;
+			LC_CNT <= '0;
+			DBG_LS_T <= '0;
+			{DBG_LS_STB,DBG_LS_LATE} <= '0;
+		end else begin
+			DBG_LS_STB <= 0;
+			if (EN && CE_R) begin
+				LC_CT_OLD <= VID_CURR_TRANS;
+				if (VID_CURR_TRANS && !LC_CT_OLD && LC_RUN) begin
+					LC_RUN <= 0;
+					DBG_LS_T <= LC_CNT;
+					DBG_LS_LATE <= VIDEO_TRANS_EXEC;
+					DBG_LS_STB <= 1;
+				end
+			end
+			if (EN && VCE) begin
+				if (HCOUNT == 11'd1490 - 11'd20 - 1 && ENVIDDMA && VSCTXEN) begin
+					if (LC_RUN) begin
+						DBG_LS_T <= 11'h7FF;
+						DBG_LS_LATE <= 1;
+						DBG_LS_STB <= 1;
+					end
+					LC_RUN <= 1;
+					LC_CNT <= '0;
+				end else if (LC_RUN && ~&LC_CNT) begin
+					LC_CNT <= LC_CNT + 11'd1;
+				end
+			end
+		end
+	end
+
+	assign DBG_LS_RUN = LC_RUN;	//line check v5
+	assign DBG_VCNT = VCOUNT;	//line check v6
+
 	assign LSC = ((CLUT_SHIFT | (VIDEO_TRANS_EXEC & (VIDEO_CNT[0] ^  VIDOUT_PFL) & HCOUNT[0])) & VCE);
 	assign RSC = ((CLUT_SHIFT | (VIDEO_TRANS_EXEC & (VIDEO_CNT[0] ^ ~VIDOUT_PFL) & HCOUNT[0])) & VCE);
 	

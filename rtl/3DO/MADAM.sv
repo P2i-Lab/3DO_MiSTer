@@ -94,7 +94,12 @@ module MADAM
 	output             DBG_SPRON,		//debug overlay (debug_info.sv): the cel engine runs
 	output     [23: 0] DBG_WBASE,		//  its frame buffer (REGCTL3)
 	output     [23: 0] DBG_VCURR,		//  current-line address of a display list entry that loads one
-	output             DBG_VCURR_STB
+	output             DBG_VCURR_STB,
+	output     [10: 0] DBG_LS_T,		//line check (MADAM_SPORT)
+	output             DBG_LS_STB,
+	output             DBG_LS_LATE,
+	output             DBG_LS_RUN,		//line check v5 (MADAM_SPORT)
+	output      [ 9:0] DBG_VCNT		//line check v6 (MADAM_SPORT)
 	
 `ifdef DEBUG
 	                  ,
@@ -807,7 +812,12 @@ module MADAM
 		
 		.FIELD(FIELD),
 		.DBG_VCURR(DBG_VCURR),
-		.DBG_VCURR_STB(DBG_VCURR_STB)
+		.DBG_VCURR_STB(DBG_VCURR_STB),
+		.DBG_LS_T(DBG_LS_T),	//line check
+		.DBG_LS_STB(DBG_LS_STB),
+		.DBG_LS_LATE(DBG_LS_LATE),
+		.DBG_LS_RUN(DBG_LS_RUN),
+		.DBG_VCNT(DBG_VCNT)
 	);
 	
 	MADAM_PLAYER PLAYER

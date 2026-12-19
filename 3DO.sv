@@ -337,6 +337,7 @@ module emu
 		"P4OI,V Interpolation,Off,On;",
 		"P4OM,Pause meter,Off,On;",
 		"P4O[53],Screens/cel/fps,Off,On;",
+		"P4O[55],Line check,Off,On;",
 		
 		"-;",
 		"R0,Reset;",
@@ -681,6 +682,12 @@ module emu
 	end
 	
 	wire        dbg_spron, dbg_vcurr_stb;	//debug overlay (debug_info.sv)
+	wire [10:0] dbg_ls_t;	//Debug > Line check
+	wire        dbg_ls_stb, dbg_ls_late, lc_stale_l, lc_stale_r;
+	wire        lc_rb_l, lc_rb_r;	//Debug > Line check v6
+	wire [ 1:0] lc_cp_l, lc_cp_r;
+	wire [ 9:0] dbg_vcnt;
+	wire        dbg_ls_run;	//Debug > Line check v5
 	wire [23:0] dbg_wbase, dbg_vcurr;
 	P3DO p3do
 	(
@@ -782,7 +789,12 @@ module emu
 		.DBG_SPRON(dbg_spron),
 		.DBG_WBASE(dbg_wbase),
 		.DBG_VCURR(dbg_vcurr),
-		.DBG_VCURR_STB(dbg_vcurr_stb)
+		.DBG_VCURR_STB(dbg_vcurr_stb),
+		.DBG_LS_T(dbg_ls_t),	//Debug > Line check
+		.DBG_LS_STB(dbg_ls_stb),
+		.DBG_LS_LATE(dbg_ls_late),
+		.DBG_LS_RUN(dbg_ls_run),
+		.DBG_VCNT(dbg_vcnt)
 	);
 	
 	P3DO_CDROM cdrom
@@ -1166,6 +1178,9 @@ module emu
 		.LINE_ON(P3DO_VID_LINE),	//fix_late
 		.LINE_PH(P3DO_VID_PFL),	//fix_late: this half shifts on the even video counts
 		.SC_O(RSC),	//fix_late
+		.DBG_STALE(lc_stale_l),	//Debug > Line check
+		.DBG_RB(lc_rb_l),
+		.DBG_CP(lc_cp_l),
 		.REF_BUS(P3DO_REF_BUS),
 		
 		.EREQ(vsd_lreq),
@@ -1215,6 +1230,9 @@ module emu
 		.LINE_ON(P3DO_VID_LINE),	//fix_late
 		.LINE_PH(~P3DO_VID_PFL),	//fix_late: this half shifts on the even video counts
 		.SC_O(LSC),	//fix_late
+		.DBG_STALE(lc_stale_r),	//Debug > Line check
+		.DBG_RB(lc_rb_r),
+		.DBG_CP(lc_cp_r),
 		.REF_BUS(P3DO_REF_BUS),
 		
 		.EREQ(vsd_rreq),
@@ -1533,6 +1551,75 @@ module emu
 		.RGB_OUT(meter_rgb)
 	);
 
+	//Debug > Line check: lines where a video word was shifted before the serial register held it (either VRAM half),
+	//counted at the end of each line's shifting (free-running; the overlay counts from the moment it is turned on)
+	reg  [15:0] lc_stale_lines;
+	reg         lc_stale_line, lc_line_old;
+	always @(posedge clk_mem) begin
+		lc_line_old <= P3DO_VID_LINE;
+		if (lc_line_old && !P3DO_VID_LINE) begin
+			if (lc_stale_line && ~&lc_stale_lines) lc_stale_lines <= lc_stale_lines + 16'd1;
+			lc_stale_line <= lc_stale_l | lc_stale_r;
+		end
+		else if (lc_stale_l | lc_stale_r) lc_stale_line <= 1'b1;
+	end
+
+	//Debug > Line check v5: what the console waits for, registered in clk_sys (the cache's ready flags come from clk_mem):
+	//01 DDR3 read of the BIOS or kanji ROM, 02 DDR3 access to the save memory, 04 video memory cache not ready, 08 main
+	//memory (SDRAM), 10 freeze while the SDRAM serves the serial port, 20 debug pause (keyboard Pause key), 40 the save
+	//file moving between the SD card and the DDR3 meanwhile, 80 DDR3 port of the old video memory (tied off here: never expected)
+	reg         lc_io_sram;	//the last DDR3 io access was to the save memory (else to a ROM)
+	reg  [ 7:0] lc_src;
+	always @(posedge clk_sys) begin
+		if (!ROMCS_N) lc_io_sram <= 1'b0;
+		else if (!SRAMR_N || !SRAMW_N) lc_io_sram <= 1'b1;
+	end
+	always @(posedge clk_sys) lc_src <= {ddr_busy, ddr_nvram_busy, DBG_PAUSE, vsd_pause, sdr_mem_wait, ~VRAM_LRDY | ~VRAM_RRDY, ddr_io_busy & lc_io_sram, ddr_io_busy & ~lc_io_sram};
+
+	//Debug > Line check v6: SDRAM blocks of the video memory cache (both halves), free-running counts by kind (clk_mem):
+	//writes of dirty rows, fills of the video's serial register, fills of the CPU's copy register; and the CPU's serial-port
+	//work under way (flash write, masked write transfer)
+	reg  [ 7:0] lc_bw = 8'd0, lc_bs = 8'd0, lc_bb = 8'd0;
+	reg         lc_ack_l_old = 1'b0, lc_ack_r_old = 1'b0;
+	reg  [ 1:0] lc_cp = 2'd0;
+	wire        lc_ack_l = vsd_lack & ~lc_ack_l_old;
+	wire        lc_ack_r = vsd_rack & ~lc_ack_r_old;
+	always @(posedge clk_mem) begin
+		lc_ack_l_old <= vsd_lack;
+		lc_ack_r_old <= vsd_rack;
+		lc_bw <= lc_bw + {7'd0, lc_ack_l & vsd_lwe} + {7'd0, lc_ack_r & vsd_rwe};
+		lc_bs <= lc_bs + {7'd0, lc_ack_l & ~vsd_lwe & ~lc_rb_l} + {7'd0, lc_ack_r & ~vsd_rwe & ~lc_rb_r};
+		lc_bb <= lc_bb + {7'd0, lc_ack_l & ~vsd_lwe & lc_rb_l} + {7'd0, lc_ack_r & ~vsd_rwe & lc_rb_r};
+		lc_cp <= lc_cp_l | lc_cp_r;
+	end
+
+	//Debug > Line check: late line starts, longest line start, lines with words not loaded in time, longest pause
+	wire [23:0] lc_rgb;
+	P3DO_LINE_CHECK line_check
+	(
+		.CLK(clk_sys),
+		.PAUSE(pause),
+		.SRC(lc_src),
+		.LS_RUN(dbg_ls_run),
+		.LS_T(dbg_ls_t),
+		.LS_STB(dbg_ls_stb),
+		.LS_LATE(dbg_ls_late),
+		.STALE_LINES(lc_stale_lines),
+		.BLK_W(lc_bw),
+		.BLK_S(lc_bs),
+		.BLK_B(lc_bb),
+		.CPY(lc_cp),
+		.VCNT(dbg_vcnt),
+		.ENABLE(status[55]),
+
+		.VCLK(clk_vid),
+		.CE_PIX(DCLK),
+		.HBL_N(HBL_N),
+		.VBL_N(VBL_N),
+		.RGB_IN(meter_rgb),
+		.RGB_OUT(lc_rgb)
+	);
+
 	//Light guns: crosshairs over the picture (gun 1 red, gun 2 green), picture sensors
 	wire [23:0] gun_rgb;
 	P3DO_GUN_VIDEO gun_video
@@ -1559,7 +1646,7 @@ module emu
 		.CE_PIX(DCLK),
 		.HBL_N(HBL_N),
 		.VBL_N(VBL_N),
-		.RGB_IN(meter_rgb),
+		.RGB_IN(lc_rgb),
 		.RGB_OUT(gun_rgb)
 	);
 

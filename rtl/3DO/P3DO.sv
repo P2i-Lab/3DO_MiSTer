@@ -108,7 +108,12 @@ module P3DO
 	output             DBG_SPRON,		//debug overlay (debug_info.sv)
 	output     [23: 0] DBG_WBASE,
 	output     [23: 0] DBG_VCURR,
-	output             DBG_VCURR_STB
+	output             DBG_VCURR_STB,
+	output     [10: 0] DBG_LS_T,		//line check (MADAM_SPORT)
+	output             DBG_LS_STB,
+	output             DBG_LS_LATE,
+	output             DBG_LS_RUN,		//line check v5 (MADAM_SPORT)
+	output      [ 9:0] DBG_VCNT		//line check v6 (MADAM_SPORT)
 	
 `ifdef DEBUG
 	                  ,
@@ -341,7 +346,12 @@ module P3DO
 		.DBG_SPRON(DBG_SPRON),
 		.DBG_WBASE(DBG_WBASE),
 		.DBG_VCURR(DBG_VCURR),
-		.DBG_VCURR_STB(DBG_VCURR_STB)
+		.DBG_VCURR_STB(DBG_VCURR_STB),
+		.DBG_LS_T(DBG_LS_T),	//line check
+		.DBG_LS_STB(DBG_LS_STB),
+		.DBG_LS_LATE(DBG_LS_LATE),
+		.DBG_LS_RUN(DBG_LS_RUN),
+		.DBG_VCNT(DBG_VCNT)
 	);
 	assign MADAM_DI = CPU_DBE ? CPU_DO : DI;
 	

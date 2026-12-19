@@ -50,6 +50,9 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	input          LINE_ON,	//fix_late: MADAM shifts the video words of a line (its read transfer normally comes before)
 	input          LINE_PH,	//fix_late: in this line this half shifts on the even video counts (else on the odd ones)
 	input          SC_O,		//fix_late: the serial clock of the other half
+	output reg     DBG_STALE,	//line check: a video shift gives a word that the serial register does not hold yet
+	output         DBG_RB,		//line check v6: the block asked for fills the CPU's copy register (RB)
+	output [ 1: 0] DBG_CP,		//line check v6: a flash write (1) / masked write transfer (0) of the CPU under way
 
 	//block port of the SDRAM controller: pairs of 16-bit words, even column first
 	output reg     EREQ,
@@ -931,6 +934,73 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	end
 
 	assign ED = WB_DATA;
+	//line check (debug overlay): a shift of the video words of a line while the word it gives is not loaded. Not counted when
+	//the serial register holds a word of the line's row at that place, even out of date: a write cleared PH_VALID but the pair
+	//is in PH_FROM..PH_TO - 1 (LC_HELD), or it was loaded before such a write (LC_FROM..LC_TO - 1, followed while the half is out
+	//of date, so that the refetch does not hide it); the real VRAM's serial register shows that row's words too (a game drawing
+	//into the picture being shown, e.g. a title screen). Counted: the register holds another row there, or nothing of this row
+	//(a late read transfer, a fetch that did not keep up)
+	bit  [ 1: 0] LC_INV,LC_PV_OLD;
+	bit  [ 6: 0] LC_FROM [2];
+	bit  [ 7: 0] LC_TO [2];
+	bit          LC_RAS_OLD,LC_RDY_OLD,LC_RT;	//LC_RT: the clock the main block takes a video read transfer (its RT_PEND, !RT_CPU)
+	wire [ 1: 0] LC_EDGE = LC_PV_OLD & ~PH_VALID & {PH_ROW[1] == LG_ROW[1], PH_ROW[0] == LG_ROW[0]};
+	wire [ 1: 0] LC_INV_NOW = LC_INV | LC_EDGE;
+	wire [ 6: 0] LC_OF = LC_INV[P_H] ? LC_FROM[P_H] : PH_FROM[P_H];
+	wire [ 7: 0] LC_OT = LC_INV[P_H] ? LC_TO[P_H] : PH_TO[P_H];
+	wire         LC_OLD_WORD = LC_INV_NOW[P_H] && P_Q >= LC_OF && {1'b0,P_Q} < LC_OT;
+	wire         LC_HELD = PH_ROW[P_H] == LG_ROW[P_H] && P_Q >= PH_FROM[P_H] && {1'b0,P_Q} < PH_TO[P_H];	//HIT_P without PH_VALID
+	wire         LC_KEPT = LC_HELD || LC_OLD_WORD;
+	wire         LC_MISS = !SC && LT_SC_OLD && SOM && LINE_ON_FF && !HIT_P;	//(LT_SC_OLD: SC a clock earlier, as SC_OLD)
+	always @(posedge CLK_MEM or negedge RST_N) begin
+		if (!RST_N) begin
+			DBG_STALE <= 0;
+			{LC_INV,LC_PV_OLD,LC_RAS_OLD,LC_RDY_OLD,LC_RT} <= '0;
+		end else begin
+			DBG_STALE <= LC_MISS && !LC_KEPT;
+			LC_PV_OLD <= PH_VALID;
+			LC_RAS_OLD <= RAS_N;
+			LC_RDY_OLD <= RDY;
+			LC_RT <= ((!RAS_N && LC_RAS_OLD) || (RDY && !LC_RDY_OLD)) && !OE_N && WE_N && !CPU_SP;
+			for (int h = 0; h < 2; h++) begin
+				if (LC_RT && (!DSF1 || A_FF[8] == h[0])) begin
+					LC_INV[h] <= 0;
+				end else if (LC_EDGE[h]) begin
+					LC_INV[h] <= 1;
+					LC_FROM[h] <= LC_INV[h] && LC_FROM[h] < PH_FROM[h] ? LC_FROM[h] : PH_FROM[h];
+					LC_TO[h] <= LC_INV[h] && LC_TO[h] > PH_TO[h] ? LC_TO[h] : PH_TO[h];
+				end else if (LC_INV[h] && !PH_VALID[h] && PH_ROW[h] == LG_ROW[h]) begin
+					//fetches already under way when the write came still fill the half
+					if (PH_FROM[h] < LC_FROM[h]) LC_FROM[h] <= PH_FROM[h];
+					if (PH_TO[h] > LC_TO[h]) LC_TO[h] <= PH_TO[h];
+				end
+			end
+		end
+	end
+`ifdef VERILATOR
+	//simulation only: the shifts that found their word not loaded, sorted (words kept from before a write / others)
+	int LC_N_OLD,LC_N_MISS;
+	always @(posedge CLK_MEM or negedge RST_N) begin
+		if (!RST_N) begin
+			LC_N_OLD <= 0;
+			LC_N_MISS <= 0;
+		end else if (LC_MISS) begin
+			if (LC_KEPT) begin
+				LC_N_OLD <= LC_N_OLD + 1;
+				if ((LC_N_OLD & (LC_N_OLD + 1)) == 0) $display("[lcv] %m shifts of a word of the line's row held out of date (kept %0d, held %0d): %0d", LC_OLD_WORD, LC_HELD, LC_N_OLD + 1);
+			end else begin
+				LC_N_MISS <= LC_N_MISS + 1;
+				if (LC_N_MISS < 40 || (LC_N_MISS & (LC_N_MISS + 1)) == 0)
+					$display("[lcv] %m MISS %0d: half %0d pair %0d of row %h; holds row %h valid %0d pairs %0d..%0d (out of date %0d, kept %0d..%0d), shifts %0d",
+						LC_N_MISS + 1, P_H, P_Q, LG_ROW[P_H], PH_ROW[P_H], PH_VALID[P_H], PH_FROM[P_H], PH_TO[P_H], LC_INV_NOW[P_H], LC_OF, LC_OT, LATE_T);
+			end
+		end
+	end
+`endif
+
 	assign QSF = QSF_HOLD ? QSF_HV : SR_RA[8] ^ QCORR;	//fix_late v3 (was SR_RA[8])
+
+	assign DBG_RB = REQ_RB;				//line check v6
+	assign DBG_CP = {FW_EXEC, MWT_EXEC};	//line check v6
 
 endmodule
