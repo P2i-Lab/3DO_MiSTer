@@ -47,6 +47,9 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	input          CON_WAIT,	//fix_disp: the console waits for the memory
 	input          DISP_BUS,	//fix_disp2: MADAM's bus is in a display DMA state (MADAM alone uses it, and reads)
 	input          REF_BUS,	//fix_ref: MADAM's bus is in a memory refresh cycle
+	input          LINE_ON,	//fix_late: MADAM shifts the video words of a line (its read transfer normally comes before)
+	input          LINE_PH,	//fix_late: in this line this half shifts on the even video counts (else on the odd ones)
+	input          SC_O,		//fix_late: the serial clock of the other half
 
 	//block port of the SDRAM controller: pairs of 16-bit words, even column first
 	output reg     EREQ,
@@ -165,6 +168,20 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	//names the traces of the simulator look at
 	bit          RT_EXEC;
 	bit          SPLIT;
+	//fix_late: a line's read transfer that comes after its shifting started (the console stopped across the line start)
+	//sets the serial address where a transfer in time would have it now, so that the rest of the line is in place (only the
+	//words already shifted are wrong) instead of the whole line moving right. The two halves shift in turn, one per video
+	//count; which one on the even counts (LINE_PH) changes from line to line, and in a late line it changes after the
+	//shifting started, so the place is counted from the shifts of both halves (LATE_T), not from this half's own.
+	//Outside the shifting of a line (every transfer in time) nothing changes.
+	bit  [ 9: 0] LATE_T;
+	bit          LINE_ON_FF,LT_SC_OLD,LT_SCO_OLD;
+	wire [ 9: 0] LT_INC = LINE_ON_FF ? LATE_T + {9'd0,~SC & LT_SC_OLD} + {9'd0,~SC_O & LT_SCO_OLD} : 10'd0;
+	wire [ 8: 0] LT_EXP = LT_INC[9:1] + {8'd0,LINE_PH & LT_INC[0]};	//video counts of this half so far, this shift included
+	//fix_late v3: the QSF MADAM sees (its half changes ask for the mid-line split transfers). In a late line it is held from the
+	//start of the shifting (the old row's words) to the transfer; there it moves by the half changes from the line's first word
+	//to where the transfer starts the register; later changes go through. A transfer in time sets it back to SR_RA[8].
+	bit          QSF_HOLD,QSF_HV,QCORR,GOT_XFER;
 	wire         ESTE = ETE;
 	wire         ISTE = 1'b0;
 	wire [ 8: 0] SREG_POS = {SR_WP,1'b0};
@@ -365,6 +382,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 			SR_WP <= '0;
 			SR_WE <= 0;
 			SR_RA <= '0;
+			{QSF_HOLD,QSF_HV,QCORR,GOT_XFER} <= '0;	//fix_late v3
 			SRDY <= 0;
 			LG_SET <= '0;
 			PH_VALID <= '0;
@@ -383,6 +401,8 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 			EREQ <= 0;
 			RT_EXEC <= 0;
 			SPLIT <= 0;
+			LATE_T <= '0;
+			{LINE_ON_FF,LT_SC_OLD,LT_SCO_OLD} <= '0;
 			C_ST <= C_INIT;
 			C_INIT_N <= '0;
 			TW_EN <= 0;
@@ -453,7 +473,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 						LG_ROW[0] <= A_FF[17:9];
 						LG_ROW[1] <= A_FF[17:9];
 						LG_SET <= '1;
-						SR_RA <= A_FF[8:0];
+						SR_RA <= A_FF[8:0] + LT_EXP;	//fix_late
 					end
 				end
 			end else if (MWT_PEND) begin
@@ -478,8 +498,28 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 			end
 
 			SC_OLD <= SC;
+			//fix_late: the video shifts of both halves in this line so far
+			LINE_ON_FF <= LINE_ON;
+			LT_SC_OLD <= SC;
+			LT_SCO_OLD <= SC_O;
+			if (!LINE_ON_FF) LATE_T <= '0;
+			else if (LATE_T < 10'd1000) LATE_T <= LT_INC;
+			//fix_late v3
+			if (RT_PEND && !RT_CPU && !DSF1) begin
+				QCORR <= LINE_ON_FF ? QSF_HV ^ A_FF[8] : 1'b0;
+				QSF_HOLD <= 0;
+				GOT_XFER <= 1;
+			end else if (LINE_ON && !LINE_ON_FF && !GOT_XFER) begin
+				QSF_HOLD <= 1;
+				QSF_HV <= SR_RA[8] ^ QCORR;
+			end
+			if (!LINE_ON && LINE_ON_FF) begin
+				GOT_XFER <= 0;
+				QSF_HOLD <= 0;
+			end
 			if (!SC && SC_OLD && SOM) begin
-				SR_RA <= SR_RA + 9'h1;
+				//fix_late: a shift in the clock of a late video read transfer: the address that transfer sets (this shift counted)
+				SR_RA <= RT_PEND && !RT_CPU && !DSF1 && LINE_ON_FF ? A_FF[8:0] + LT_EXP : SR_RA + 9'h1;
 				case (SR_RA[0])
 					1'b0: SQ <= SR_DATA[31:16];
 					1'b1: SQ <= SR_DATA[15: 0];
@@ -891,6 +931,6 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	end
 
 	assign ED = WB_DATA;
-	assign QSF = SR_RA[8];
+	assign QSF = QSF_HOLD ? QSF_HV : SR_RA[8] ^ QCORR;	//fix_late v3 (was SR_RA[8])
 
 endmodule

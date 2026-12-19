@@ -25,6 +25,8 @@ module MADAM_SPORT
 	input              CLUTWR_ACK,
 	input              CLUTWR_FORCE,
 	output reg         VIDOUT_REQ,
+	output             DISP_PEND,	//fix_pend: a video transfer or a display-list entry is asked for (VCE side), the request not yet raised
+	output             VID_LINE,		//fix_late: the video words of a line are being shifted (VIDEO_TRANS_EXEC)
 	input              VIDOUT_PFL,
 	output reg         VIDMID_REQ,
 	output reg         VIDMID_CURR,
@@ -54,6 +56,8 @@ module MADAM_SPORT
 	wire         VS_ON = 1'b1;	//fix_vdl part 2
 	wire         VX_ON = 1'b1;	//fix_vdl part 1 goes on to the end of the shift window
 	wire [10: 0] VG_LEN = 11'd1000;	//fix_vdl part 1: 40 us (a copy that loads a row and writes another back: ~33 us)
+	bit          CLUT_PEND_V,VID_PEND_V;	//fix_pend: copies of the PEND marks of the two request blocks below
+	assign       DISP_PEND = CLUT_PEND_V | VID_PEND_V;	//fix_pend
 	bit  [ 9: 0] CLUT_REQ_V;	//fix_vdl part 2: the line that asked for the entry being read
 	bit          VG_HOLD;	//fix_vdl part 1: from the request of an entry to the end of its shift window
 	
@@ -139,6 +143,7 @@ module MADAM_SPORT
 			LINE0 <= 0;
 			ALLOW <= 0;
 			DISP_SOON <= 0;
+			CLUT_PEND_V <= 0;	//fix_pend
 			VG_HOLD <= 0;
 			// synopsys translate_off
 			LINE <= '0;
@@ -172,6 +177,7 @@ module MADAM_SPORT
 					end
 					if (LINE == 9'd1 || FC) begin
 						PEND <= 1;
+						CLUT_PEND_V <= 1;	//fix_pend
 						CLUT_REQ_V <= VCOUNT;	//fix_vdl part 2
 						VG_HOLD <= 1;	//fix_vdl part 1
 					end
@@ -187,6 +193,7 @@ module MADAM_SPORT
 			if (EN && CE_R) begin
 				if (PEND) begin
 					PEND <= 0;
+					CLUT_PEND_V <= 0;	//fix_pend
 					CLUTWR_REQ <= 1;
 				end
 				
@@ -249,12 +256,14 @@ module MADAM_SPORT
 	//Video transfer
 	bit          VIDEO_TRANS_PEND;
 	bit          VIDEO_TRANS_EXEC;
+	assign       VID_LINE = VIDEO_TRANS_EXEC;	//fix_late
 	bit  [ 9: 0] VIDEO_CNT;
 	always @(posedge CLK or negedge RST_N) begin		
 		bit          PEND;
 		
 		if (!RST_N) begin
 			VIDOUT_REQ <= 0;
+			VID_PEND_V <= 0;	//fix_pend
 			VIDEO_TRANS_PEND <= 0;
 			VIDEO_TRANS_EXEC <= 0;
 			VIDEO_CNT <= '0;
@@ -262,6 +271,7 @@ module MADAM_SPORT
 			if (EN && VCE) begin
 				if (HCOUNT == 11'd1490 - 11'd20 - 1 && ENVIDDMA && VSCTXEN) begin
 					PEND <= 1;
+					VID_PEND_V <= 1;	//fix_pend
 					VIDEO_TRANS_PEND <= 1;
 				end
 				if (HCOUNT == 11'd10 - 1 && VIDEO_TRANS_PEND) begin
@@ -279,6 +289,7 @@ module MADAM_SPORT
 			if (EN && CE_R) begin
 				if (PEND) begin
 					PEND <= 0;
+					VID_PEND_V <= 0;	//fix_pend
 					VIDOUT_REQ <= 1;
 				end
 				if (VIDOUT_REQ && VIDOUT_ACK) begin
@@ -296,12 +307,14 @@ module MADAM_SPORT
 	wire VID_CURR_TRANS = (BUS_STATE_FF == VID_CURR1);
 	always @(posedge CLK or negedge RST_N) begin
 		bit          LMID_PEND,RMID_PEND;
+		bit          LS_WAIT;	//fix_late v3: the line's start transfers are asked for, the second (VID_CURR1) not done yet
 		
 		if (!RST_N) begin
 			VIDMID_REQ <= 0;
 			VIDMID_CURR <= 0;
 			VIDMID_FIRST <= 0;
 			{LMID_PEND,RMID_PEND} <= '0;
+			LS_WAIT <= 0;	//fix_late v3
 		end
 		else if (EN && CE_R) begin
 			if (VID_PREV_TRANS || VID_CURR_TRANS) begin
@@ -317,13 +330,16 @@ module MADAM_SPORT
 			
 			if (LMIDLINE_REQ && VIDEO_TRANS_EXEC) LMID_PEND <= 1;
 			if (RMIDLINE_REQ && VIDEO_TRANS_EXEC) RMID_PEND <= 1;
+			//fix_late v3: a split request waits for the line's second start transfer (a late line takes it after its shifting started)
+			if (VIDOUT_REQ) LS_WAIT <= 1;
+			if (VID_CURR_TRANS) LS_WAIT <= 0;
 			
-			if (LMID_PEND && !VIDMID_REQ) begin
+			if (LMID_PEND && !VIDMID_REQ && !LS_WAIT) begin
 				LMID_PEND <= 0;
 				VIDMID_REQ <= 1;
 				VIDMID_CURR <= ~VIDOUT_PFL;
 			end
-			else if (RMID_PEND && !VIDMID_REQ) begin
+			else if (RMID_PEND && !VIDMID_REQ && !LS_WAIT) begin
 				RMID_PEND <= 0;
 				VIDMID_REQ <= 1;
 				VIDMID_CURR <= VIDOUT_PFL;

@@ -84,6 +84,8 @@ module P3DO
 	output             FIELD,
 	output             DISP_DMA,		//fix_disp: MADAM's display DMA is asked for or running
 	output             DISP_BUS,		//fix_disp2: MADAM's bus is in a display DMA state
+	output             VID_LINE,		//fix_late: MADAM shifts the video words of a line
+	output             VID_PFL,		//fix_late: 1: LSC on the even video counts of the line
 	output             REF_BUS,		//fix_ref: MADAM's bus is in a memory refresh cycle
 
 	input              VCLK,
@@ -330,6 +332,8 @@ module P3DO
 		.FIELD(FIELD),
 		.DISP_DMA(DISP_DMA),
 		.DISP_BUS(DISP_BUS),
+		.VID_LINE(VID_LINE),	//fix_late
+		.VID_PFL(VID_PFL),	//fix_late
 		.REF_BUS(REF_BUS),
 		
 		.DBG_SPR_EN(SCRN_EN[1]),

@@ -85,6 +85,8 @@ module MADAM
 	output             FIELD,
 	output             DISP_DMA,		//fix_disp: a display DMA (display list, video transfers) is asked for or running
 	output             DISP_BUS,		//fix_disp2: the bus is in a display DMA state (MADAM alone uses it, and reads)
+	output reg         VID_LINE,		//fix_late: the video words of a line are being shifted (a clock after MADAM_SPORT, as LSC / RSC)
+	output reg         VID_PFL,		//fix_late: VIDOUT_PFL as LSC / RSC see it (1: LSC on the even video counts)
 	output             REF_BUS,		//fix_ref: the bus is in a memory refresh cycle
 	
 	input              DBG_SPR_EN,
@@ -188,7 +190,8 @@ module MADAM
 	bit          VIDMID_REQ;
 	bit          VIDMID_CURR,VIDMID_FIRST;
 	bit          VIDOUT_ACK;
-	assign DISP_DMA = CLUTWR_REQ | VIDOUT_REQ | VIDMID_REQ | (BUS_STATE >= CLUT_PREINIT1 && BUS_STATE <= VID_MIDCURR1);	//fix_disp
+	bit          SPORT_DISP_PEND;	//fix_pend: MADAM_SPORT DISP_PEND
+	assign DISP_DMA = SPORT_DISP_PEND | CLUTWR_REQ | VIDOUT_REQ | VIDMID_REQ | (BUS_STATE >= CLUT_PREINIT1 && BUS_STATE <= VID_MIDCURR1);	//fix_disp
 	assign DISP_BUS = (BUS_STATE >= CLUT_PREINIT1 && BUS_STATE <= VID_MIDCURR1);	//fix_disp2
 	bit          DISP_SOON;	//fix_vdl: an entry of the display list is asked for soon (MADAM_SPORT)
 	assign REF_BUS = (BUS_STATE == REF_PREINIT1 || BUS_STATE == REF_INIT0 || BUS_STATE == REF_INIT1 || BUS_STATE == REF_WRITE0 ||
@@ -197,6 +200,7 @@ module MADAM
 	bit          SPORT_GRANT;
 	bit          SPORT_LINE0;
 	bit          SPORT_LSC,SPORT_RSC;
+	bit          SPORT_VID_LINE;	//fix_late
 
 	//PLAYER BUS
 	bit  [31: 0] PLAYER_MDTO;
@@ -787,6 +791,8 @@ module MADAM
 		.CLUTWR_ACK(CLUTWR_ACK),
 		.CLUTWR_FORCE(CLUTWR_FORCE),
 		.VIDOUT_REQ(VIDOUT_REQ),
+		.DISP_PEND(SPORT_DISP_PEND),	//fix_pend
+		.VID_LINE(SPORT_VID_LINE),	//fix_late
 		.VIDOUT_PFL(VIDOUT_PFL),
 		.VIDMID_REQ(VIDMID_REQ),
 		.VIDMID_CURR(VIDMID_CURR),
@@ -864,6 +870,8 @@ module MADAM
 //		if (VCE) begin
 			LSC <= SPORT_LSC;
 			RSC <= SPORT_RSC;
+			VID_LINE <= SPORT_VID_LINE;	//fix_late
+			VID_PFL <= VIDOUT_PFL;	//fix_late
 //		end
 	end
 	assign LPSC_N = ~SPORT_LSC;
