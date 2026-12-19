@@ -62,7 +62,9 @@ module MADAM_SPORT
 	wire         VX_ON = 1'b1;	//fix_vdl part 1 goes on to the end of the shift window
 	wire [10: 0] VG_LEN = 11'd1000;	//fix_vdl part 1: 40 us (a copy that loads a row and writes another back: ~33 us)
 	bit          CLUT_PEND_V,VID_PEND_V;	//fix_pend: copies of the PEND marks of the two request blocks below
-	assign       DISP_PEND = CLUT_PEND_V | VID_PEND_V;	//fix_pend
+	bit          VID_SOON;	//fix_early: a line's start transfers are asked for in VE_LEN counts or less: no new block of the CPU's copies now
+	wire [10: 0] VE_LEN = 11'd54;
+	assign       DISP_PEND = CLUT_PEND_V | VID_PEND_V | VID_SOON;	//fix_pend, fix_early
 	bit  [ 9: 0] CLUT_REQ_V;	//fix_vdl part 2: the line that asked for the entry being read
 	bit          VG_HOLD;	//fix_vdl part 1: from the request of an entry to the end of its shift window
 	
@@ -269,11 +271,14 @@ module MADAM_SPORT
 		if (!RST_N) begin
 			VIDOUT_REQ <= 0;
 			VID_PEND_V <= 0;	//fix_pend
+			VID_SOON <= 0;	//fix_early
 			VIDEO_TRANS_PEND <= 0;
 			VIDEO_TRANS_EXEC <= 0;
 			VIDEO_CNT <= '0;
 		end else begin
 			if (EN && VCE) begin
+				if (HCOUNT == 11'd1490 - 11'd20 - 1) VID_SOON <= 0;	//fix_early
+				else if (HCOUNT == 11'd1490 - 11'd20 - 1 - VE_LEN && ENVIDDMA && VSCTXEN) VID_SOON <= 1;
 				if (HCOUNT == 11'd1490 - 11'd20 - 1 && ENVIDDMA && VSCTXEN) begin
 					PEND <= 1;
 					VID_PEND_V <= 1;	//fix_pend

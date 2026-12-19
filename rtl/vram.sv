@@ -146,10 +146,14 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	bit          DH = 0;		//fix_disp: no block that stops the console, apart from the video's (see C_IDLE)
 	wire         DH_ON = 1'b1;
 	wire         DR_ON = 1'b1;
-	//fix_disp2: a read of MADAM's display DMA that does not depend on the masked write transfer in progress (not its rows, not the
-	//cache slot it writes) does not wait for it
-	wire         DR_OK = DR_ON && DISP_BUS && MWT_EXEC && !FW_EXEC && OE_N && WE_N && !DSF1 &&
-	                     A[17:9] != MEM_ROW && A[17:9] != RB_ROW && CSLOT(A[17:9]) != CSLOT(MEM_ROW);
+	bit          MWT_WB;	//a masked write transfer whose row is all in RB (a clock later)
+	//fix_rdy part 1 (it takes the place of fix_disp2's rule for the display DMA's reads): a read or write of any master waits for the
+	//masked write transfer or flash write in progress only when it needs its result: the row written, or the row a copy reads
+	//as long as the copy register does not hold all of it; serial-port cycles of the CPU and transfers wait as before. A disc or
+	//sound DMA cycle that came during a flash write stopped the console for the write of a whole dirty row (16 us), and a line
+	//start in that time came late. Rows of the same cache slot: see C_DWAIT, and WBP in sdram.sv.
+	wire         DR_OK = DR_ON && !CPU_SP && OE_N && WE_N && !DSF1 &&
+	                     A[17:9] != MEM_ROW && (FW_EXEC || MWT_WB || A[17:9] != RB_ROW);
 	wire         RF_ON = 1'b1;
 	//fix_ref: a memory refresh cycle of MADAM (no CAS, no transfer: nothing happens here for it) does not wait for a masked write
 	//transfer or a flash write
@@ -235,8 +239,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	end
 	wire         WANT_RB = MWT_EXEC && !RB_FULL && !RB_REQ;
 
-	//RB full a clock later (MWT_WB): the masked write transfer can fill its row
-	bit          MWT_WB;
+	//RB full a clock later (MWT_WB, declared above): the masked write transfer can fill its row
 	wire         DO_FILL = FW_EXEC || (MWT_EXEC && MWT_WB);
 
 	//Cache tags: {dirty, valid bit of each block of 32 pairs, row}, in two copies (requests, main-bus writes)
@@ -320,7 +323,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	wire         CR_GO = (CR_PEND || CR) && !CR_HAZ && !MW2_HIT;
 
 	//Requests of the video, of the masked write transfers and flash writes, writes of dirty rows
-	typedef enum bit [3:0] {C_INIT, C_IDLE, C_LOOK, C_LOOK2, C_HOLD, C_COPY, C_DRAIN, C_DLOOK, C_DLOOK2, C_DFILL} cstate_t;
+	typedef enum bit [3:0] {C_INIT, C_IDLE, C_LOOK, C_LOOK2, C_HOLD, C_COPY, C_DRAIN, C_DLOOK, C_DLOOK2, C_DWAIT, C_DFILL} cstate_t;
 	cstate_t     C_ST;
 	bit  [ 7: 0] C_INIT_N;
 	bit  [ 1: 0] C_HOLD_N;
@@ -422,7 +425,9 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 			SRDY <= SOM && RDY && RDY_OLD && !RT_PEND && !MWT_PEND && (!SC && SC_OLD ? HIT_NX : HIT_P);
 			RT_EXEC <= RT_PEND;
 			SP_BUSY <= MWT_PEND | MWT_EXEC | FW_PEND | FLASHWRITE | FW_EXEC;
-			DH <= DH_ON && DISP_DMA && !CON_WAIT;
+			//fix_rdy part 2: they wait unless this half's RDY or a main-bus read of a dirty row (WBQ) needs them; any wait of the
+			//console (CON_WAIT) let them start before, so each memory wait of a DMA put one more block ahead of the line start
+			DH <= DH_ON && DISP_DMA && RDY && !WBQ;
 
 			A_FF <= A;
 			D_FF <= D;
@@ -771,8 +776,16 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 						TW_EN <= 1;
 						TW_SLOT <= TA_SLOT;
 						TW_DATA <= {1'b0,8'h00,MEM_ROW};
-						C_ST <= C_DFILL;
+						C_HOLD_N <= 2'd2;
+						C_ST <= C_DWAIT;
 					end
+				end
+
+				C_DWAIT: begin
+					//fix_rdy: the main bus goes on during the copy or flash write: a write whose tag lookup still saw the slot's former
+					//row lands in these clocks, before the fill
+					C_HOLD_N <= C_HOLD_N - 2'd1;
+					if (C_HOLD_N == 2'd0) C_ST <= C_DFILL;
 				end
 
 				C_DFILL: begin

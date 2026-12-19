@@ -732,6 +732,11 @@ module sdram
 					x_frz <= 1;
 					e_active <= 1;
 					e_st <= E_XNEXT;
+				end else if (v_frozen && st_num == 4'd8 && !rfs_force && !v_lreq && !v_rreq) begin
+					//fix_ghost: the console was stopped for a late refresh, and one of its own refresh slots has done it meanwhile: nothing
+					//to do (a block was started here that nobody had asked for, with the address and direction of the left side's last one)
+					v_freeze <= 0;
+					e_st <= E_IDLE;
 				end else if (v_frozen && st_num == 4'd8) begin
 					//(the guard leaves vram.sv the time to read the first chunk of a dirty row from its cache once the
 					//console's last write is in)

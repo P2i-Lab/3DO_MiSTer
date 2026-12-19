@@ -100,6 +100,10 @@ module MADAM_ARB
 	//the bus, and not in a memory cycle held by RDY (which pauses the whole console): the video transfers go on time
 	//fix_vdl: nor does the CPU start a copy or a flash write just before MADAM reads an entry of the display list
 	wire CPU_HOLD = (CPU_VRAM_ACC && VRAM_SP_BUSY) || CPU_SP_HOLD;
+	//fix_cel: nor does the cel engine start a burst in the frame buffer meanwhile. Its two corner engines draw two lines in one
+	//memory cycle, often in two rows, and the VRAM lets a cycle through by the row it opens: a point drawn into the row still to
+	//be filled would be covered by the fill
+	wire CEL_HOLD = VRAM_SP_BUSY;
 	wire HI_PRIO_REQ = VIDMID_REQ | CLUTWR_REQ | VIDOUT_REQ | REFRESH_REQ | PLAYER_REQ | EXTP_REQ | SPRPAUS_REQ;
 	BusState_t  BUS_ST;
 	bit         CPU_GRANT_INT;		//(declared out of the block below for CPU_GRANT_NX)
@@ -196,10 +200,12 @@ module MADAM_ARB
 						BUS_ST <= !EXTP_NEXT[0] ? EXTP_PREINIT1 : EXTP_PREINIT3;
 					end
 					else if ((SPRDRAW_REQ || SPRDRAW_RESTART || CFB_SUSPEND) && !SPRPAUS_REQ) begin	
-						SE_GRANT_INT <= 1;
-						CFB_SUSPEND <= 0;
-						SPRDRAW_RESTART <= 0;
-						BUS_ST <= CFB_INIT0;
+						if (!CEL_HOLD) begin
+							SE_GRANT_INT <= 1;
+							CFB_SUSPEND <= 0;
+							SPRDRAW_RESTART <= 0;
+							BUS_ST <= CFB_INIT0;
+						end
 					end
 					else if (SPRDATA_REQ && !SPRPAUS_REQ) begin	//priority 7
 						SE_GRANT_INT <= 1;
