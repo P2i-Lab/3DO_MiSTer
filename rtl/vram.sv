@@ -112,6 +112,9 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 	bit  [ 1: 0] PH_VALID;
 	bit  [ 6: 0] PH_FROM [2];
 	bit  [ 7: 0] PH_TO [2];		//up to 128
+	//fix_beam: the half row was written since its words were loaded. They stay right for the line being shown (the serial register
+	//of the real VRAM keeps the row of the transfer); the display's next transfer into that half drops them
+	bit  [ 1: 0] PH_OLD;
 
 	//The CPU's copy register: the row of its last read transfer, and the blocks of 32 pairs of that row RB holds
 	bit  [ 8: 0] RB_ROW;
@@ -392,6 +395,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 			SRDY <= 0;
 			LG_SET <= '0;
 			PH_VALID <= '0;
+			PH_OLD <= '0;
 			RB_ROW <= '0;
 			RB_VAL <= '0;
 			RB_REQ <= 0;
@@ -474,6 +478,13 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 				end else begin
 					SOM <= 1;
 					SPLIT <= DSF1;
+					//fix_beam: words loaded before a write into their row are read again for this transfer
+					for (int h = 0; h < 2; h++) if (PH_OLD[h] && (!DSF1 || A_FF[8] == h[0])) begin
+						PH_VALID[h] <= 0;
+						PH_OLD[h] <= 0;
+						PH_FROM[h] <= '0;
+						PH_TO[h] <= '0;
+					end
 					if (DSF1) begin
 						LG_ROW[A_FF[8]] <= A_FF[17:9];
 						LG_SET[A_FF[8]] <= 1;
@@ -534,9 +545,9 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 				endcase
 			end
 
-			//A write from the main bus makes the words of this half row out of date in the serial register
+			//A write from the main bus makes the words of this half row out of date in the serial register, for the next transfer
 			if (MW_ON_FF) begin
-				if (PH_ROW[A_FF[8]] == A_FF[17:9]) PH_VALID[A_FF[8]] <= 0;
+				if (PH_ROW[A_FF[8]] == A_FF[17:9]) PH_OLD[A_FF[8]] <= 1;
 			end
 
 			//and goes into the cache when its block is there
@@ -686,6 +697,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 						if (!CQ_RB && !(PH_VALID[CQ_H] && PH_ROW[CQ_H] == CQ_ROW && PH_TO[CQ_H] == {1'b0,CQ_Q[6:3],3'b000})) begin
 							PH_ROW[CQ_H] <= CQ_ROW;
 							PH_VALID[CQ_H] <= 1;
+							PH_OLD[CQ_H] <= 0;
 							PH_FROM[CQ_H] <= {CQ_Q[6:3],3'b000};
 							PH_TO[CQ_H] <= {1'b0,CQ_Q[6:3],3'b000};
 						end
@@ -826,6 +838,7 @@ module P3DO_VRAM #(parameter int CACHE_BANKS = 7)
 					if (!REQ_RB && !(PH_VALID[REQ_H] && PH_ROW[REQ_H] == EADDR[17:9] && {1'b0,REQ_Q} == PH_TO[REQ_H])) begin
 						PH_ROW[REQ_H] <= EADDR[17:9];
 						PH_VALID[REQ_H] <= 1;
+						PH_OLD[REQ_H] <= 0;
 						PH_FROM[REQ_H] <= REQ_Q;
 						PH_TO[REQ_H] <= {1'b0,REQ_Q};
 					end
