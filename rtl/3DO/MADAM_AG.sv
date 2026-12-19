@@ -11,38 +11,40 @@ module MADAM_AG
 	
 	input              PHASE1,
 	input              PHASE2,
-	
-	//CPU
+
+	//As they will be after a clock with EN and CE_R (the memory signals at the end of this file are worked out a clock ahead)
+	input              PHASE1_D,
+	input              PHASE2_D,
+	input              CPU_GRANT_D,
+	input              EXTP_GRANT_D,
+	input              SE_GRANT_D,
+	input              PLAYER_GRANT_D,
+	input              DMA_ADDR_SEL_D,
+
+	//CPU (_NX: after this clock)
 	input      [23: 2] CPU_ADDR,
-	input              CPU_ACCESS,
-	input              CPU_START,
+	input      [14:13] CPU_ADDR_NX,
+	input              CPU_ACCESS_NX,
+	input              CPU_START_NX,
+	input              CPU_MERGE_NX,
+	input      [ 3: 0] CPU_WE_NX,
 	input              CPU_DRAM0_SEL,
 	input              CPU_DRAM1_SEL,
 	input              CPU_VRAM_SEL,
-	input              CPU_SPORT_SEL,
+	input              CPU_SPORT_SEL,		//(from the address alone, without the grant)
 	input      [ 3: 0] CPU_WE,
-	input              CPU_GRANT,
 	
 	input      [ 6: 0] MEM_SIZE,
 	input      [ 6: 0] MEM_SIZE_NX,		//MEM_SIZE after this clock (the bounds below are registers)
 	input              DRAM_EN,
 	
-	//EXTP
-	input              EXTP_GRANT,
-
 	//SPRITE
-	input      [23: 1] SE_ADDR_A,
-	input      [23: 1] SE_ADDR_B,
-	input              SE_RAS_A,
-	input              SE_RAS_B,
-	input              SE_WRITE_A,
-	input              SE_WRITE_B,
-	input              SE_READ,
-	input              SE_GRANT,
+	input      [23: 1] SE_ADDR_A_D,
+	input      [23: 1] SE_ADDR_B_D,
+	input              SE_WRITE_A_D,
+	input              SE_WRITE_B_D,
+	input              SE_DRAW_B_D,
 
-	//PLAYER
-	input              PLAYER_GRANT,
-	
 	//SPORT
 	input              LINE0,
 	output             CLUTWR_FORCE,
@@ -249,16 +251,6 @@ module MADAM_AG
 	assign MDTO = {8'h00,ADDR_FF_1,2'b00};
 	assign MWR = |CPU_WE;
 	
-	bit  [23: 2] ADDR_COL_FF;
-	always @(posedge CLK or negedge RST_N) begin
-		if (!RST_N) begin
-			ADDR_COL_FF <= '0;
-		end
-		else if (EN && CE_R) begin
-			ADDR_COL_FF <= ADDR_SRC_OUT;
-		end
-	end 
-	
 	always @(posedge CLK or negedge RST_N) begin
 		if (!RST_N) begin
 			PBI <= 0;
@@ -297,10 +289,12 @@ module MADAM_AG
 	
 	bit         PFL/*,CFL*/;
 	bit         CF;
+	bit         CURR1_LATCH,CURR_FETCHED;
+	bit         V480;
+	//PFL after a clock with CE_R
+	wire        PFL_D = BUS_STATE_FF == VID_PREINIT1 &&  CURR_FETCHED ? CURR1_LATCH & ~V480 :
+	                    BUS_STATE_FF == VID_INIT1    && !CURR_FETCHED ? ~PFL & ~V480 : PFL;
 	always @(posedge CLK or negedge RST_N) begin
-		bit         CURR1_LATCH,CURR_FETCHED;
-		bit         V480;
-		
 		if (!RST_N) begin
 			PFL <= 0;
 //			CFL <= 1;
@@ -328,12 +322,7 @@ module MADAM_AG
 					CURR_FETCHED <= 1;
 				end
 				
-				VID_PREINIT1: begin
-					if (CURR_FETCHED) PFL <= CURR1_LATCH & ~V480;
-				end
-				
 				VID_INIT1: begin
-					if (!CURR_FETCHED) PFL <= ~PFL & ~V480;
 					CURR_FETCHED <= 0;
 				end
 				
@@ -343,8 +332,9 @@ module MADAM_AG
 				
 				default:;
 			endcase
+			PFL <= PFL_D;
 		end
-	end 
+	end
 	assign VIDOUT_PFL = PFL;
 	assign CLUTWR_FORCE = CF;
 	
@@ -370,10 +360,6 @@ module MADAM_AG
 		end
 	end 
 	
-	wire [23: 2] AOUT = PHASE1 ? ADDR_SRC_OUT : ADDR_COL_FF;
-	
-	wire         CPU_RAM_SEL = CPU_DRAM0_SEL || CPU_DRAM1_SEL || CPU_VRAM_SEL;
-	
 	//(the bounds taken into registers from MEM_SIZE after the clock, MEM_SIZE_NX: the same bounds as computed from MEM_SIZE at once,
 	//without that decode on the path from the address compares to the RAS and the SDRAM)
 	bit  [23: 0] DRAM0_END,DRAM1_START,DRAM1_END,VRAM_START,VRAM_END;
@@ -397,115 +383,226 @@ module MADAM_AG
 		VRAM_START <= vs;
 		VRAM_END <= vs + 24'h100000;
 	end
-	
-	
-	wire         AG_START =  (BUS_STATE_FF == EXTP_INIT1 || BUS_STATE_FF == EXTP_INIT3 || 
-	                          BUS_STATE_FF == PLAY_INIT1 || BUS_STATE_FF == PLAY_INIT3 || BUS_STATE_FF == REF_INIT1 ||
-									  BUS_STATE_FF == SCOB_INIT1 || BUS_STATE_FF == SCOB_NEXT_REL1 || BUS_STATE_FF == SCOB_SOURCE_REL1 || BUS_STATE_FF == SCOB_PIPPTR_REL1 || 
-									  BUS_STATE_FF == SCOB_INIT3 || BUS_STATE_FF == SCOB_INIT5 || BUS_STATE_FF == SCOB_INIT7 ||
-									  BUS_STATE_FF == SPR_INIT1 || BUS_STATE_FF == SPR_INIT3);
-	wire         AG_ACCESS = (BUS_STATE_FF == EXTP_READ0 || BUS_STATE_FF == EXTP_READ1 || 
-	                          BUS_STATE_FF == EXTP_WRITE0 || BUS_STATE_FF == EXTP_WRITE1 ||
-									  BUS_STATE_FF == PLAY_READ0 || BUS_STATE_FF == PLAY_READ1 || 
-	                          BUS_STATE_FF == PLAY_WRITE0 || BUS_STATE_FF == PLAY_WRITE1 ||
-									  BUS_STATE_FF == SCOB_FLAG0 || BUS_STATE_FF == SCOB_FLAG1 || 
-	                          BUS_STATE_FF == SCOB_NEXT0 || BUS_STATE_FF == SCOB_NEXT1 ||
-									  BUS_STATE_FF == SCOB_SOURCE0 || BUS_STATE_FF == SCOB_SOURCE1 ||
-									  BUS_STATE_FF == SCOB_PIPPTR0 || BUS_STATE_FF == SCOB_PIPPTR1 ||
-									  BUS_STATE_FF == SCOB_XPOS0 || BUS_STATE_FF == SCOB_XPOS1 ||
-									  BUS_STATE_FF == SCOB_YPOS0 || BUS_STATE_FF == SCOB_YPOS1 ||
-									  BUS_STATE_FF == SCOB_DX0 || BUS_STATE_FF == SCOB_DX1 ||
-									  BUS_STATE_FF == SCOB_DY0 || BUS_STATE_FF == SCOB_DY1 ||
-									  BUS_STATE_FF == SCOB_LINEDX0 || BUS_STATE_FF == SCOB_LINEDX1 ||
-									  BUS_STATE_FF == SCOB_LINEDY0 || BUS_STATE_FF == SCOB_LINEDY1 ||
-									  BUS_STATE_FF == SCOB_DDX0 || BUS_STATE_FF == SCOB_DDX1 ||
-									  BUS_STATE_FF == SCOB_DDY0 || BUS_STATE_FF == SCOB_DDY1 ||
-									  BUS_STATE_FF == SCOB_PPMP0 || BUS_STATE_FF == SCOB_PPMP1 ||
-									  BUS_STATE_FF == SCOB_PRE00 || BUS_STATE_FF == SCOB_PRE01 ||
-									  BUS_STATE_FF == SCOB_PRE10 || BUS_STATE_FF == SCOB_PRE11 ||
-									  BUS_STATE_FF == SCOB_PIP0 || BUS_STATE_FF == SCOB_PIP1 ||
-									  BUS_STATE_FF == SPR_OFFS0 || BUS_STATE_FF == SPR_OFFS1 ||
-									  BUS_STATE_FF == SPR_OFFS2 || BUS_STATE_FF == SPR_OFFS3 ||
-									  BUS_STATE_FF == SPR_DATA0 || BUS_STATE_FF == SPR_DATA1 ||
-									  BUS_STATE_FF == CFB_READ0 || BUS_STATE_FF == CFB_READ1 ||
-									  BUS_STATE_FF == CFB_WRITE0 || BUS_STATE_FF == CFB_WRITE1);
-	wire [ 1: 0] AG_WE =  {2{BUS_STATE_FF == EXTP_WRITE0 || BUS_STATE_FF == EXTP_WRITE1}} | 
-	                      {2{BUS_STATE_FF == PLAY_WRITE0 || BUS_STATE_FF == PLAY_WRITE1}};
-	wire         AG_REF =  (BUS_STATE_FF == REF_INIT1 || BUS_STATE_FF == REF_WRITE0 || BUS_STATE_FF == REF_WRITE1 || BUS_STATE_FF == REF_WRITE2 || BUS_STATE_FF == REF_WRITE3);
-	//The address ranges are compared on each source of AOUT, then chosen as AOUT chooses its source (comparators ahead of the
-	//source mux: a shorter path from the DMA stack and the arbiter to LRAS/RRAS). The bounds are whole megabytes: the starts and
-	//VRAM_END end in 20 zero bits, the DRAM ends in 20 one bits whenever their bank is enabled (MEM_SIZE), which masks the
-	//select otherwise; so address bits 23:20 decide, with 19:2 == 0 for the word at VRAM_END (inclusive). The selects are the
-	//same as the 22-bit compares of AOUT for every MEM_SIZE. Bit 0 DRAM0, bit 1 DRAM1, bit 2 VRAM.
-	wire [ 2: 0] AG_RG_STACK = {(DMA_STACK_OUT[23:20] >= VRAM_START[23:20] && (DMA_STACK_OUT[23:20] < VRAM_END[23:20] || (DMA_STACK_OUT[23:20] == VRAM_END[23:20] && DMA_STACK_OUT[19:2] == 18'd0))),
-	                            (DMA_STACK_OUT[23:20] >= DRAM1_START[23:20] && DMA_STACK_OUT[23:20] <= DRAM1_END[23:20]),
-	                            (DMA_STACK_OUT[23:20] <= DRAM0_END[23:20])};
-	wire [ 2: 0] AG_RG_CPU   = {(CPU_ADDR[23:20] >= VRAM_START[23:20] && (CPU_ADDR[23:20] < VRAM_END[23:20] || (CPU_ADDR[23:20] == VRAM_END[23:20] && CPU_ADDR[19:2] == 18'd0))),
-	                            (CPU_ADDR[23:20] >= DRAM1_START[23:20] && CPU_ADDR[23:20] <= DRAM1_END[23:20]),
-	                            (CPU_ADDR[23:20] <= DRAM0_END[23:20])};
-	wire [ 2: 0] AG_RG_FF2   = {(ADDR_FF_2[23:20] >= VRAM_START[23:20] && (ADDR_FF_2[23:20] < VRAM_END[23:20] || (ADDR_FF_2[23:20] == VRAM_END[23:20] && ADDR_FF_2[19:2] == 18'd0))),
-	                            (ADDR_FF_2[23:20] >= DRAM1_START[23:20] && ADDR_FF_2[23:20] <= DRAM1_END[23:20]),
-	                            (ADDR_FF_2[23:20] <= DRAM0_END[23:20])};
-	wire [ 2: 0] AG_RG_COL   = {(ADDR_COL_FF[23:20] >= VRAM_START[23:20] && (ADDR_COL_FF[23:20] < VRAM_END[23:20] || (ADDR_COL_FF[23:20] == VRAM_END[23:20] && ADDR_COL_FF[19:2] == 18'd0))),
-	                            (ADDR_COL_FF[23:20] >= DRAM1_START[23:20] && ADDR_COL_FF[23:20] <= DRAM1_END[23:20]),
-	                            (ADDR_COL_FF[23:20] <= DRAM0_END[23:20])};
-	wire [ 2: 0] AG_RG       = PHASE1 ? (DMA_CTL.DMA_ADDR_SEL ? AG_RG_STACK : DMA_CTL.CPU_ADDR_SEL ? AG_RG_CPU : AG_RG_FF2) : AG_RG_COL;
-	wire         AG_DRAM0_SEL = (AG_RG[0] || AG_REF) && |MEM_SIZE[4:3] && DRAM_EN;
-	wire         AG_DRAM1_SEL = (AG_RG[1] || AG_REF) && |MEM_SIZE[6:5] && DRAM_EN;
-	wire         AG_VRAM_SEL  = AG_RG[2];
-	
-	wire         CFB_START = (BUS_STATE_FF == CFB_INIT1);
-	wire         CFB_ACCESS = (BUS_STATE_FF == CFB_INIT1 ||
-	                           BUS_STATE_FF == CFB_READ0 || BUS_STATE_FF == CFB_READ1 ||
-									   BUS_STATE_FF == CFB_WRITE0 || BUS_STATE_FF == CFB_WRITE1);
-	wire [ 1: 0] CFB_CAS = {SE_WRITE_A&~SE_ADDR_A[1]&PHASE1,SE_WRITE_A&SE_ADDR_A[1]&PHASE1}|{SE_WRITE_B&~SE_ADDR_B[1]&PHASE2,SE_WRITE_B&SE_ADDR_B[1]&PHASE2};
-	wire [ 1: 0] CFB_WE = {2{BUS_STATE_FF == CFB_WRITE0 || BUS_STATE_FF == CFB_WRITE1}}&CFB_CAS;
-	wire [ 1: 0] CFB_OE = {2{BUS_STATE_FF == CFB_READ0 || BUS_STATE_FF == CFB_READ1}}&CFB_CAS;
-	wire         CFB_DRAM0_SEL = SE_RAS_B || SE_WRITE_B ? (SE_ADDR_B[23:2] >= (24'h000000>>2) && SE_ADDR_B[23:2] <= (DRAM0_END>>2)) : (SE_ADDR_A[23:2] >= (24'h000000>>2) && SE_ADDR_A[23:2] <= (DRAM0_END>>2));
-	wire         CFB_DRAM1_SEL = SE_RAS_B || SE_WRITE_B ? (SE_ADDR_B[23:2] >= (DRAM1_START>>2) && SE_ADDR_B[23:2] <= (DRAM1_END>>2)) : (SE_ADDR_A[23:2] >= (DRAM1_START>>2) && SE_ADDR_A[23:2] <= (DRAM1_END>>2));
-	wire         CFB_VRAM_SEL  = SE_RAS_B || SE_WRITE_B ? (SE_ADDR_B[23:2] >= (VRAM_START>>2) && SE_ADDR_B[23:2] <= (VRAM_END>>2)) : (SE_ADDR_A[23:2] >= (VRAM_START>>2) && SE_ADDR_A[23:2] <= (VRAM_END>>2));
-	
-	wire         PREV_TRANS = (BUS_STATE_FF == CLUT_TRANSFER0 || BUS_STATE_FF == CLUT_TRANSFER1 || 
-	                           BUS_STATE_FF == VID_PREV0 || BUS_STATE_FF == VID_PREV1);
-	wire         CURR_TRANS = (BUS_STATE_FF == CLUT_TRANSFER0 || BUS_STATE_FF == CLUT_TRANSFER1 || 
-	                           BUS_STATE_FF == VID_CURR0 || BUS_STATE_FF == VID_CURR1);
-	wire         PREV_SPLIT = (BUS_STATE_FF == CLUT_MIDTRANS0 || BUS_STATE_FF == CLUT_MIDTRANS1 || 
-	                           BUS_STATE_FF == VID_MIDPREV0 || BUS_STATE_FF == VID_MIDPREV1);
-	wire         CURR_SPLIT = (BUS_STATE_FF == CLUT_MIDTRANS0 || BUS_STATE_FF == CLUT_MIDTRANS1 || 
-	                           BUS_STATE_FF == VID_MIDCURR0 || BUS_STATE_FF == VID_MIDCURR1);
-	
-	wire         LEFT_TRANS  = PFL ? (PREV_TRANS || PREV_SPLIT) : (CURR_TRANS || CURR_SPLIT);
-	wire         RIGHT_TRANS = PFL ? (CURR_TRANS || CURR_SPLIT) : (PREV_TRANS || PREV_SPLIT);
-	wire         LEFT_SPLIT  = PFL ? PREV_SPLIT : CURR_SPLIT;
-	wire         RIGHT_SPLIT = PFL ? CURR_SPLIT : PREV_SPLIT;
-	wire         CLUT_START = (BUS_STATE_FF == CLUT_INIT1);
-	wire         CLUT_RW = (BUS_STATE_FF == CLUT_CTRL0 || BUS_STATE_FF == CLUT_CTRL1 || 
-	                        BUS_STATE_FF == CLUT_CURR0 || BUS_STATE_FF == CLUT_CURR1 || 
-									BUS_STATE_FF == CLUT_PREV0 || BUS_STATE_FF == CLUT_PREV1 ||
-									BUS_STATE_FF == CLUT_NEXT0 || BUS_STATE_FF == CLUT_NEXT1);
-	
-	assign LA       = SE_GRANT && CFB_ACCESS ? (SE_RAS_B || (SE_WRITE_B && (PHASE2 || !SE_WRITE_A)) ? SE_ADDR_B[23:2] : SE_ADDR_A[23:2]) : CPU_GRANT && CPU_SPORT_SEL ? {4'b0000,AOUT[10:2],9'b000000000} : AOUT;
-	assign LRAS0_N  = SE_GRANT && CFB_ACCESS ? ~CFB_VRAM_SEL      : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~((AG_START|AG_ACCESS|AG_REF) & AG_VRAM_SEL )  : CPU_GRANT ? ~(((CPU_START|CPU_ACCESS) & CPU_VRAM_SEL ) | (CPU_ACCESS & CPU_SPORT_SEL)) : ~(LEFT_TRANS | CLUT_START | CLUT_RW);
-	assign LRAS2_N  = SE_GRANT && CFB_ACCESS ? ~CFB_DRAM0_SEL     : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~((AG_START|AG_ACCESS|AG_REF) & AG_DRAM0_SEL)  : CPU_GRANT ? ~(((CPU_START|CPU_ACCESS) & CPU_DRAM0_SEL)                               ) : 1'b1;
-	assign LRAS3_N  = SE_GRANT && CFB_ACCESS ? ~CFB_DRAM1_SEL     : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~((AG_START|AG_ACCESS|AG_REF) & AG_DRAM1_SEL)  : CPU_GRANT ? ~(((CPU_START|CPU_ACCESS) & CPU_DRAM1_SEL)                               ) : 1'b1;
-	assign LCAS_N   = SE_GRANT && CFB_ACCESS ? ~((CFB_WE[1]&CE_R)|(CFB_OE[1]&CE_F)) : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & PHASE2) : CPU_GRANT ? ~(CPU_ACCESS & (CPU_RAM_SEL | CPU_SPORT_SEL) & PHASE2) : ~((LEFT_TRANS | CLUT_RW) & PHASE2);
-	assign LWE_N[1] = SE_GRANT && CFB_ACCESS ? ~(CFB_WE[1]&CE_R)  : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & AG_WE[1] & PHASE2)        : CPU_GRANT ? ~(CPU_ACCESS & ((CPU_RAM_SEL & CPU_WE[3] & PHASE2) | (CPU_SPORT_SEL & ~CPU_ADDR[13] & CPU_WE[3] & PHASE1))) : 1'b1;
-	assign LWE_N[0] = SE_GRANT && CFB_ACCESS ? ~(CFB_WE[1]&CE_R)  : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & AG_WE[1] & PHASE2)        : CPU_GRANT ? ~(CPU_ACCESS & ((CPU_RAM_SEL & CPU_WE[2] & PHASE2) | (CPU_SPORT_SEL & ~CPU_ADDR[13] & CPU_WE[2] & PHASE1))) : 1'b1;
-	assign LOE_N    = SE_GRANT && CFB_ACCESS ? ~(CFB_OE[1]&CE_F)  : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & ~|AG_WE  & PHASE2)        : CPU_GRANT ? ~(CPU_ACCESS & ((CPU_RAM_SEL & ~|CPU_WE & PHASE2) | (CPU_SPORT_SEL & ~|CPU_ADDR[14:13] & PHASE1))) : ~((LEFT_TRANS & PHASE1) | (CLUT_RW & PHASE2));
-	assign LDSF     =                                               SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? 1'b0                                        : CPU_GRANT ? (CPU_ACCESS & CPU_SPORT_SEL & |CPU_ADDR[14:13] /*& PHASE1*/) :  (LEFT_SPLIT & PHASE1);
-	assign CFB_RD   = SE_GRANT && CFB_ACCESS && |CFB_OE;
-	assign LCODE    = SE_GRANT && CFB_ACCESS ? {CFB_START,1'b0,CFB_WE[1],CFB_OE[1]} : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? {AG_START,AG_REF,AG_ACCESS&|AG_WE&PHASE2,AG_ACCESS&~|AG_WE&PHASE1} : CPU_GRANT ? {CPU_START,1'b0,CPU_ACCESS&CPU_RAM_SEL&|CPU_WE&PHASE2,CPU_ACCESS&CPU_RAM_SEL&~|CPU_WE&PHASE1}     : {CLUT_START,1'b0,1'b0,CLUT_RW&PHASE1};
-	
-	assign RA       = SE_GRANT && CFB_ACCESS ? (SE_RAS_B || (SE_WRITE_B && (PHASE2 || !SE_WRITE_A)) ? SE_ADDR_B[23:2] : SE_ADDR_A[23:2]) : CPU_GRANT && CPU_SPORT_SEL ? {4'b0000,AOUT[10:2],9'b000000000} : AOUT;
-	assign RRAS0_N  = SE_GRANT && CFB_ACCESS ? ~CFB_VRAM_SEL      : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~((AG_START|AG_ACCESS|AG_REF) & AG_VRAM_SEL )  : CPU_GRANT ? ~(((CPU_START|CPU_ACCESS) & CPU_VRAM_SEL ) | (CPU_ACCESS & CPU_SPORT_SEL)) : ~(RIGHT_TRANS | CLUT_START | CLUT_RW);
-	assign RRAS2_N  = SE_GRANT && CFB_ACCESS ? ~CFB_DRAM0_SEL     : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~((AG_START|AG_ACCESS|AG_REF) & AG_DRAM0_SEL)  : CPU_GRANT ? ~(((CPU_START|CPU_ACCESS) & CPU_DRAM0_SEL)                               ) : 1'b1;
-	assign RRAS3_N  = SE_GRANT && CFB_ACCESS ? ~CFB_DRAM1_SEL     : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~((AG_START|AG_ACCESS|AG_REF) & AG_DRAM1_SEL)  : CPU_GRANT ? ~(((CPU_START|CPU_ACCESS) & CPU_DRAM1_SEL)                               ) : 1'b1;
-	assign RCAS_N   = SE_GRANT && CFB_ACCESS ? ~((CFB_WE[0]&CE_R)|(CFB_OE[0]&CE_F)) : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & PHASE2) : CPU_GRANT ? ~(CPU_ACCESS & (CPU_RAM_SEL | CPU_SPORT_SEL) & PHASE2) : ~((RIGHT_TRANS | CLUT_RW) & PHASE2);
-	assign RWE_N[1] = SE_GRANT && CFB_ACCESS ? ~(CFB_WE[0]&CE_R)  : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & AG_WE[0] & PHASE2)        : CPU_GRANT ? ~(CPU_ACCESS & ((CPU_RAM_SEL & CPU_WE[1] & PHASE2) | (CPU_SPORT_SEL & ~CPU_ADDR[13] & CPU_WE[1] & PHASE1))) : 1'b1;
-	assign RWE_N[0] = SE_GRANT && CFB_ACCESS ? ~(CFB_WE[0]&CE_R)  : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & AG_WE[0] & PHASE2)        : CPU_GRANT ? ~(CPU_ACCESS & ((CPU_RAM_SEL & CPU_WE[0] & PHASE2) | (CPU_SPORT_SEL & ~CPU_ADDR[13] & CPU_WE[0] & PHASE1))) : 1'b1;
-	assign ROE_N    = SE_GRANT && CFB_ACCESS ? ~(CFB_OE[0]&CE_F)  : SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? ~(AG_ACCESS & ~|AG_WE  & PHASE2)        : CPU_GRANT ? ~(CPU_ACCESS & ((CPU_RAM_SEL & ~|CPU_WE & PHASE2) | (CPU_SPORT_SEL & ~|CPU_ADDR[14:13] & PHASE1))) : ~((RIGHT_TRANS & PHASE1) | (CLUT_RW & PHASE2));
-	assign RDSF     =                                               SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? 1'b0                                        : CPU_GRANT ? (CPU_ACCESS & CPU_SPORT_SEL & |CPU_ADDR[14:13] /*& PHASE1*/) :  (RIGHT_SPLIT & PHASE1);
-	assign RCODE    = SE_GRANT && CFB_ACCESS ? {CFB_START,1'b0,CFB_WE[0],CFB_OE[0]} :SE_GRANT || EXTP_GRANT || PLAYER_GRANT ? {AG_START,AG_REF,AG_ACCESS&|AG_WE&PHASE2,AG_ACCESS&~|AG_WE&PHASE1} : CPU_GRANT ? {CPU_START,1'b0,CPU_ACCESS&CPU_RAM_SEL&|CPU_WE&PHASE2,CPU_ACCESS&CPU_RAM_SEL&~|CPU_WE&PHASE1}     : {CLUT_START,1'b0,1'b0,CLUT_RW&PHASE1};
+
+	//The memory signals (RAS, CAS, WE, OE, DSF, CODE, address). The memory controllers take them on clk_mem, the first time 10 ns
+	//after the clock that changes them, so they are registers loaded with the value they have after the clock: each is worked out
+	//in the 20 ns before, from what the bus state, the phases, the grants, the cel engine's addresses and the CPU interface will be
+	//then (_D: after a clock with EN and CE_R; _NX: after this clock). At every clock they are the signals that were worked out
+	//after it before. Left for after the clock: the word of the DMA stack (it comes too late to be used a clock ahead), CPU_ADDR in
+	//a merged I-S cycle, CE_R / CE_F in a frame buffer cycle.
+	//The bank of a CPU access is the one of the CPU address before the clock. That address changes its bank only with a cycle that
+	//does not start with an access (STRETCH, EXTRA or BREAK come first), so the bank is right whenever ACCESS or START is.
+
+	//The bank of an address, compared as whole megabytes: the starts and VRAM_END end in 20 zero bits, the DRAM ends in 20 one bits
+	//(in zeros for a bank of size 0); the word at VRAM_END is taken as VRAM. Bit 0 DRAM0, bit 1 DRAM1, bit 2 VRAM.
+	function automatic [ 2: 0] BANKS(input [23: 2] a);
+		reg z;
+		begin
+			z = (a[19:2] == 18'd0);
+			BANKS[0] =                                   (a[23:20] < DRAM0_END[23:20] || (a[23:20] == DRAM0_END[23:20] && (DRAM0_END[19] || z)));
+			BANKS[1] = a[23:20] >= DRAM1_START[23:20] && (a[23:20] < DRAM1_END[23:20] || (a[23:20] == DRAM1_END[23:20] && (DRAM1_END[19] || z)));
+			BANKS[2] = a[23:20] >= VRAM_START[23:20]  && (a[23:20] < VRAM_END[23:20]  || (a[23:20] == VRAM_END[23:20]  && z));
+		end
+	endfunction
+
+	//The bus cycle after a clock with CE_R
+	wire         NST_START =  (BUS_STATE == EXTP_INIT1 || BUS_STATE == EXTP_INIT3 ||
+	                           BUS_STATE == PLAY_INIT1 || BUS_STATE == PLAY_INIT3 || BUS_STATE == REF_INIT1 ||
+	                           BUS_STATE == SCOB_INIT1 || BUS_STATE == SCOB_NEXT_REL1 || BUS_STATE == SCOB_SOURCE_REL1 || BUS_STATE == SCOB_PIPPTR_REL1 ||
+	                           BUS_STATE == SCOB_INIT3 || BUS_STATE == SCOB_INIT5 || BUS_STATE == SCOB_INIT7 ||
+	                           BUS_STATE == SPR_INIT1 || BUS_STATE == SPR_INIT3);
+	wire         NST_ACCESS = (BUS_STATE == EXTP_READ0 || BUS_STATE == EXTP_READ1 ||
+	                           BUS_STATE == EXTP_WRITE0 || BUS_STATE == EXTP_WRITE1 ||
+	                           BUS_STATE == PLAY_READ0 || BUS_STATE == PLAY_READ1 ||
+	                           BUS_STATE == PLAY_WRITE0 || BUS_STATE == PLAY_WRITE1 ||
+	                           BUS_STATE == SCOB_FLAG0 || BUS_STATE == SCOB_FLAG1 ||
+	                           BUS_STATE == SCOB_NEXT0 || BUS_STATE == SCOB_NEXT1 ||
+	                           BUS_STATE == SCOB_SOURCE0 || BUS_STATE == SCOB_SOURCE1 ||
+	                           BUS_STATE == SCOB_PIPPTR0 || BUS_STATE == SCOB_PIPPTR1 ||
+	                           BUS_STATE == SCOB_XPOS0 || BUS_STATE == SCOB_XPOS1 ||
+	                           BUS_STATE == SCOB_YPOS0 || BUS_STATE == SCOB_YPOS1 ||
+	                           BUS_STATE == SCOB_DX0 || BUS_STATE == SCOB_DX1 ||
+	                           BUS_STATE == SCOB_DY0 || BUS_STATE == SCOB_DY1 ||
+	                           BUS_STATE == SCOB_LINEDX0 || BUS_STATE == SCOB_LINEDX1 ||
+	                           BUS_STATE == SCOB_LINEDY0 || BUS_STATE == SCOB_LINEDY1 ||
+	                           BUS_STATE == SCOB_DDX0 || BUS_STATE == SCOB_DDX1 ||
+	                           BUS_STATE == SCOB_DDY0 || BUS_STATE == SCOB_DDY1 ||
+	                           BUS_STATE == SCOB_PPMP0 || BUS_STATE == SCOB_PPMP1 ||
+	                           BUS_STATE == SCOB_PRE00 || BUS_STATE == SCOB_PRE01 ||
+	                           BUS_STATE == SCOB_PRE10 || BUS_STATE == SCOB_PRE11 ||
+	                           BUS_STATE == SCOB_PIP0 || BUS_STATE == SCOB_PIP1 ||
+	                           BUS_STATE == SPR_OFFS0 || BUS_STATE == SPR_OFFS1 ||
+	                           BUS_STATE == SPR_OFFS2 || BUS_STATE == SPR_OFFS3 ||
+	                           BUS_STATE == SPR_DATA0 || BUS_STATE == SPR_DATA1 ||
+	                           BUS_STATE == CFB_READ0 || BUS_STATE == CFB_READ1 ||
+	                           BUS_STATE == CFB_WRITE0 || BUS_STATE == CFB_WRITE1);
+	wire         NST_WRITE  = (BUS_STATE == EXTP_WRITE0 || BUS_STATE == EXTP_WRITE1 || BUS_STATE == PLAY_WRITE0 || BUS_STATE == PLAY_WRITE1);
+	wire         NST_REF    = (BUS_STATE == REF_INIT1 || BUS_STATE == REF_WRITE0 || BUS_STATE == REF_WRITE1 || BUS_STATE == REF_WRITE2 || BUS_STATE == REF_WRITE3);
+	wire         NST_CFB_S  = (BUS_STATE == CFB_INIT1);
+	wire         NST_CFB_R  = (BUS_STATE == CFB_READ0 || BUS_STATE == CFB_READ1);
+	wire         NST_CFB_W  = (BUS_STATE == CFB_WRITE0 || BUS_STATE == CFB_WRITE1);
+	wire         NST_CLUT   = (BUS_STATE == CLUT_INIT1);
+	wire         NST_CLRW   = (BUS_STATE == CLUT_CTRL0 || BUS_STATE == CLUT_CTRL1 ||
+	                           BUS_STATE == CLUT_CURR0 || BUS_STATE == CLUT_CURR1 ||
+	                           BUS_STATE == CLUT_PREV0 || BUS_STATE == CLUT_PREV1 ||
+	                           BUS_STATE == CLUT_NEXT0 || BUS_STATE == CLUT_NEXT1);
+	wire         NST_PREV_T = (BUS_STATE == CLUT_TRANSFER0 || BUS_STATE == CLUT_TRANSFER1 || BUS_STATE == VID_PREV0 || BUS_STATE == VID_PREV1);
+	wire         NST_CURR_T = (BUS_STATE == CLUT_TRANSFER0 || BUS_STATE == CLUT_TRANSFER1 || BUS_STATE == VID_CURR0 || BUS_STATE == VID_CURR1);
+	wire         NST_PREV_S = (BUS_STATE == CLUT_MIDTRANS0 || BUS_STATE == CLUT_MIDTRANS1 || BUS_STATE == VID_MIDPREV0 || BUS_STATE == VID_MIDPREV1);
+	wire         NST_CURR_S = (BUS_STATE == CLUT_MIDTRANS0 || BUS_STATE == CLUT_MIDTRANS1 || BUS_STATE == VID_MIDCURR0 || BUS_STATE == VID_MIDCURR1);
+
+	//whose cycle it is: the cel engine in the frame buffer, another DMA, the CPU, the serial port
+	wire         N_DMA  = SE_GRANT_D || EXTP_GRANT_D || PLAYER_GRANT_D;
+	wire         N_CFB  = SE_GRANT_D && (NST_CFB_S || NST_CFB_R || NST_CFB_W);
+	wire         N_AG   = N_DMA && !N_CFB;
+	wire         N_CPU  = !N_DMA && CPU_GRANT_D;
+	wire         N_SP   = !N_DMA && !CPU_GRANT_D;
+
+	//DMA: the bank of AOUT (PHASE1: the DMA stack or ADDR_FF_2, PHASE2: ADDR_COL_FF). That of the stack is compared after the clock
+	wire         N_AG_ANY = N_AG && (NST_START || NST_ACCESS || NST_REF);
+	wire         N_STACK  = PHASE1_D && DMA_ADDR_SEL_D;
+	wire [ 2: 0] N_AG_BANK = N_STACK ? 3'b000 : BANKS(PHASE1_D ? ADDER_OUT : ADDR_SRC_OUT);
+	wire         D0_ON = |MEM_SIZE[4:3] && DRAM_EN;
+	wire         D1_ON = |MEM_SIZE[6:5] && DRAM_EN;
+
+	//the cel engine's two corner engines
+	wire         N_CFB_SB = (NST_CFB_S && SE_DRAW_B_D) || SE_WRITE_B_D;											//the bank: engine B's address
+	wire         N_CFB_AB = (NST_CFB_S && SE_DRAW_B_D) || (SE_WRITE_B_D && (PHASE2_D || !SE_WRITE_A_D));	//the address: engine B's
+	wire [ 2: 0] N_CFB_BANK = N_CFB_SB ? BANKS(SE_ADDR_B_D[23:2]) : BANKS(SE_ADDR_A_D[23:2]);
+	wire [ 1: 0] N_CFB_CAS = {SE_WRITE_A_D&~SE_ADDR_A_D[1]&PHASE1_D,SE_WRITE_A_D&SE_ADDR_A_D[1]&PHASE1_D}|{SE_WRITE_B_D&~SE_ADDR_B_D[1]&PHASE2_D,SE_WRITE_B_D&SE_ADDR_B_D[1]&PHASE2_D};
+	wire [ 1: 0] N_CFB_WE = {2{N_CFB && NST_CFB_W}} & N_CFB_CAS;
+	wire [ 1: 0] N_CFB_OE = {2{N_CFB && NST_CFB_R}} & N_CFB_CAS;
+
+	//the serial port
+	wire         N_LTRANS = N_SP && (PFL_D ? (NST_PREV_T || NST_PREV_S) : (NST_CURR_T || NST_CURR_S));
+	wire         N_RTRANS = N_SP && (PFL_D ? (NST_CURR_T || NST_CURR_S) : (NST_PREV_T || NST_PREV_S));
+	wire         N_LSPLIT = N_SP && (PFL_D ? NST_PREV_S : NST_CURR_S);
+	wire         N_RSPLIT = N_SP && (PFL_D ? NST_CURR_S : NST_PREV_S);
+	wire         N_CLUT   = N_SP && NST_CLUT;
+	wire         N_CLRW   = N_SP && NST_CLRW;
+
+	//The part of the signals that only changes with CE_R
+	bit          M_LRAS0,M_RRAS0,M_RAS2,M_RAS3;		//RAS, without the bank of a DMA stack word
+	bit          M_STK0,M_STK2,M_STK3;					//a DMA cycle at the address of the DMA stack word (bank 0: VRAM, 2, 3: DRAM)
+	bit          M_LCAS,M_RCAS,M_WE,M_LOE,M_ROE,M_LDSF,M_RDSF;
+	bit  [ 1: 0] M_CFB_WE,M_CFB_OE;							//the frame buffer's, with CE_R / CE_F
+	bit          M_CFB_RD;
+	bit          M_START,M_REF,M_LWR,M_RWR,M_LRD,M_RRD;	//CODE
+	bit          M_CPU;										//the CPU's cycle
+	bit  [23: 2] M_A;											//the address, when it is not:
+	bit  [ 1: 0] M_A_SEL;										//1: the DMA stack word, 2: CPU_ADDR, 3: CPU_ADDR for the serial port
+	always @(posedge CLK or negedge RST_N) begin
+		bit  [23: 2] a;
+
+		if (!RST_N) begin
+			{M_LRAS0,M_RRAS0,M_RAS2,M_RAS3} <= '0;
+			{M_STK0,M_STK2,M_STK3} <= '0;
+			{M_LCAS,M_RCAS,M_WE,M_LOE,M_ROE,M_LDSF,M_RDSF} <= '0;
+			{M_CFB_WE,M_CFB_OE,M_CFB_RD} <= '0;
+			{M_START,M_REF,M_LWR,M_RWR,M_LRD,M_RRD} <= '0;
+			M_CPU <= 1;
+			M_A <= '0;
+			M_A_SEL <= '0;
+		end
+		else if (EN && CE_R) begin
+			M_LRAS0 <= (N_CFB && N_CFB_BANK[2]) || (N_AG_ANY && N_AG_BANK[2]) || N_LTRANS || N_CLUT || N_CLRW;
+			M_RRAS0 <= (N_CFB && N_CFB_BANK[2]) || (N_AG_ANY && N_AG_BANK[2]) || N_RTRANS || N_CLUT || N_CLRW;
+			M_RAS2  <= (N_CFB && N_CFB_BANK[0]) || (N_AG_ANY && (N_AG_BANK[0] || NST_REF) && D0_ON);
+			M_RAS3  <= (N_CFB && N_CFB_BANK[1]) || (N_AG_ANY && (N_AG_BANK[1] || NST_REF) && D1_ON);
+			M_STK0  <= N_AG_ANY && N_STACK;
+			M_STK2  <= N_AG_ANY && N_STACK && D0_ON;
+			M_STK3  <= N_AG_ANY && N_STACK && D1_ON;
+
+			M_LCAS  <= (N_AG && NST_ACCESS && PHASE2_D) || ((N_LTRANS || N_CLRW) && PHASE2_D);
+			M_RCAS  <= (N_AG && NST_ACCESS && PHASE2_D) || ((N_RTRANS || N_CLRW) && PHASE2_D);
+			M_WE    <=  N_AG && NST_ACCESS &&  NST_WRITE && PHASE2_D;
+			M_LOE   <= (N_AG && NST_ACCESS && !NST_WRITE && PHASE2_D) || (N_LTRANS && PHASE1_D) || (N_CLRW && PHASE2_D);
+			M_ROE   <= (N_AG && NST_ACCESS && !NST_WRITE && PHASE2_D) || (N_RTRANS && PHASE1_D) || (N_CLRW && PHASE2_D);
+			M_LDSF  <= N_LSPLIT && PHASE1_D;
+			M_RDSF  <= N_RSPLIT && PHASE1_D;
+			M_CFB_WE <= N_CFB_WE;
+			M_CFB_OE <= N_CFB_OE;
+			M_CFB_RD <= |N_CFB_OE;
+
+			M_START <= (N_CFB && NST_CFB_S) || (N_AG && NST_START) || N_CLUT;
+			M_REF   <= N_AG && NST_REF;
+			M_LWR   <= N_CFB_WE[1] || (N_AG && NST_ACCESS &&  NST_WRITE && PHASE2_D);
+			M_RWR   <= N_CFB_WE[0] || (N_AG && NST_ACCESS &&  NST_WRITE && PHASE2_D);
+			M_LRD   <= N_CFB_OE[1] || (N_AG && NST_ACCESS && !NST_WRITE && PHASE1_D) || (N_CLRW && PHASE1_D);
+			M_RRD   <= N_CFB_OE[0] || (N_AG && NST_ACCESS && !NST_WRITE && PHASE1_D) || (N_CLRW && PHASE1_D);
+
+			M_CPU   <= N_CPU;
+
+			//The address counts only with a RAS: a CPU cycle has none while it stretches (PHASE1) or is at a DMA register
+			a = PHASE1_D ? ADDER_OUT : ADDR_SRC_OUT;
+			M_A     <= N_CFB ? (N_CFB_AB ? SE_ADDR_B_D[23:2] : SE_ADDR_A_D[23:2]) :
+			           CPU_GRANT_D && CPU_SPORT_SEL ? {4'b0000,a[10:2],9'b000000000} : a;
+			M_A_SEL <= N_CFB || !PHASE1_D ? 2'd0 :
+			           CPU_GRANT_D ? (!CPU_MERGE_NX ? 2'd0 : CPU_SPORT_SEL ? 2'd3 : 2'd2) :
+			           DMA_ADDR_SEL_D ? 2'd1 : 2'd0;
+		end
+	end
+
+	//The CPU's part: its interface changes with CE_R too, but its address and its copy CPU_ADDR also at the other clocks
+	wire         X_PH1 = EN && CE_R ? PHASE1_D : PHASE1;
+	wire         X_PH2 = EN && CE_R ? PHASE2_D : PHASE2;
+	wire         X_CPU = EN && CE_R ? N_CPU : M_CPU;
+	wire         X_ACC = X_CPU && CPU_ACCESS_NX;
+	wire         X_STA = X_CPU && CPU_START_NX;
+	wire         CPU_RAM_SEL = CPU_DRAM0_SEL || CPU_DRAM1_SEL || CPU_VRAM_SEL;
+	wire         X_WR  = (CPU_RAM_SEL && X_PH2) || (CPU_SPORT_SEL && !CPU_ADDR_NX[13] && X_PH1);
+	bit          C_RAS0,C_RAS2,C_RAS3,C_CAS,C_OE,C_DSF,C_START,C_WR,C_RD;
+	bit  [ 3: 0] C_WE;
+	always @(posedge CLK or negedge RST_N) begin
+		if (!RST_N) begin
+			{C_RAS0,C_RAS2,C_RAS3,C_CAS,C_OE,C_DSF,C_START,C_WR,C_RD} <= '0;
+			C_WE <= '0;
+		end
+		else begin
+			C_RAS0  <= ((X_STA || X_ACC) && CPU_VRAM_SEL) || (X_ACC && CPU_SPORT_SEL);
+			C_RAS2  <= (X_STA || X_ACC) && CPU_DRAM0_SEL;
+			C_RAS3  <= (X_STA || X_ACC) && CPU_DRAM1_SEL;
+			C_CAS   <= X_ACC && (CPU_RAM_SEL || CPU_SPORT_SEL) && X_PH2;
+			C_WE    <= {4{X_ACC && X_WR}} & CPU_WE_NX;
+			C_OE    <= X_ACC && ((CPU_RAM_SEL && !(|CPU_WE_NX) && X_PH2) || (CPU_SPORT_SEL && !(|CPU_ADDR_NX[14:13]) && X_PH1));
+			C_DSF   <= X_ACC && CPU_SPORT_SEL && |CPU_ADDR_NX[14:13];
+			C_START <= X_STA;
+			C_WR    <= X_ACC && CPU_RAM_SEL &&  (|CPU_WE_NX) && X_PH2;
+			C_RD    <= X_ACC && CPU_RAM_SEL && !(|CPU_WE_NX) && X_PH1;
+		end
+	end
+
+	//the bank of the DMA stack word (the DRAM ones count only for a bank of a size, whose end ends in 20 one bits)
+	wire         STK_DRAM0 = DMA_STACK_OUT[23:20] <= DRAM0_END[23:20];
+	wire         STK_DRAM1 = DMA_STACK_OUT[23:20] >= DRAM1_START[23:20] && DMA_STACK_OUT[23:20] <= DRAM1_END[23:20];
+	wire         STK_VRAM  = DMA_STACK_OUT[23:20] >= VRAM_START[23:20] && (DMA_STACK_OUT[23:20] < VRAM_END[23:20] || (DMA_STACK_OUT[23:20] == VRAM_END[23:20] && DMA_STACK_OUT[19:2] == 18'd0));
+
+	wire [23: 2] MEM_A = M_A_SEL == 2'd0 ? M_A :
+	                     M_A_SEL == 2'd1 ? DMA_STACK_OUT :
+	                     M_A_SEL == 2'd2 ? CPU_ADDR : {4'b0000,CPU_ADDR[10:2],9'b000000000};
+
+	assign LA       = MEM_A;
+	assign LRAS0_N  = ~(M_LRAS0 | C_RAS0 | (M_STK0 & STK_VRAM));
+	assign LRAS2_N  = ~(M_RAS2  | C_RAS2 | (M_STK2 & STK_DRAM0));
+	assign LRAS3_N  = ~(M_RAS3  | C_RAS3 | (M_STK3 & STK_DRAM1));
+	assign LCAS_N   = ~(M_LCAS | C_CAS | (M_CFB_WE[1] & CE_R) | (M_CFB_OE[1] & CE_F));
+	assign LWE_N[1] = ~(M_WE | C_WE[3] | (M_CFB_WE[1] & CE_R));
+	assign LWE_N[0] = ~(M_WE | C_WE[2] | (M_CFB_WE[1] & CE_R));
+	assign LOE_N    = ~(M_LOE | C_OE | (M_CFB_OE[1] & CE_F));
+	assign LDSF     = M_LDSF | C_DSF;
+	assign CFB_RD   = M_CFB_RD;
+	assign LCODE    = {M_START|C_START,M_REF,M_LWR|C_WR,M_LRD|C_RD};
+
+	assign RA       = MEM_A;
+	assign RRAS0_N  = ~(M_RRAS0 | C_RAS0 | (M_STK0 & STK_VRAM));
+	assign RRAS2_N  = LRAS2_N;
+	assign RRAS3_N  = LRAS3_N;
+	assign RCAS_N   = ~(M_RCAS | C_CAS | (M_CFB_WE[0] & CE_R) | (M_CFB_OE[0] & CE_F));
+	assign RWE_N[1] = ~(M_WE | C_WE[1] | (M_CFB_WE[0] & CE_R));
+	assign RWE_N[0] = ~(M_WE | C_WE[0] | (M_CFB_WE[0] & CE_R));
+	assign ROE_N    = ~(M_ROE | C_OE | (M_CFB_OE[0] & CE_F));
+	assign RDSF     = M_RDSF | C_DSF;
+	assign RCODE    = {M_START|C_START,M_REF,M_RWR|C_WR,M_RRD|C_RD};
 	
 endmodule
 

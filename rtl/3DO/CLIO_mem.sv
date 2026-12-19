@@ -11,6 +11,7 @@ module CLIO_DMA_FIFO (
 	input	        WRREQ,
 	input	        RDREQ,
 	output [31:0] Q,
+	output [31:0] QM,		//Q without the word that comes in in this clock
 	
 	output	     EMPTY,
 	output	     FULL
@@ -61,6 +62,7 @@ module CLIO_DMA_FIFO (
 	end
 
 	assign Q = MEM[RADDR];
+	assign QM = MEM[RADDR];
 											  	
 `else 
 	
@@ -100,6 +102,7 @@ module CLIO_DMA_FIFO (
 		altdpram_component.wrcontrol_reg = "INCLOCK";
 		
 	assign Q = RADDR == WADDR && WRREQ ? DATA : sub_wire0;
+	assign QM = sub_wire0;
 
 `endif
 
@@ -343,6 +346,7 @@ module CLIO_DSP_FIFO (
 	input	        WRREQ,
 	input	        RDREQ,
 	output [15:0] Q,
+	output [15:0] QM,		//Q without the word that comes in in this clock
 	
 	output [ 3:0] COUNT
 );
@@ -393,6 +397,7 @@ module CLIO_DSP_FIFO (
 	end
 
 	assign Q = MEM[RADDR];
+	assign QM = MEM[RADDR];
 											  	
 `else 
 	
@@ -433,6 +438,7 @@ module CLIO_DSP_FIFO (
 		altdpram_component.wrcontrol_reg = "INCLOCK";
 		
 	assign Q = RADDR == WADDR && WRREQ ? DATA : sub_wire0;
+	assign QM = sub_wire0;
 
 `endif
 

@@ -11,7 +11,8 @@ module MADAM_CPUIF
 	
 	input              PHASE1,
 	input              PHASE2,
-	
+	input              PHASE2_D,		//PHASE2 after a clock with CE_R
+
 	input      [31: 0] A,
 	input              nRW,
 	input              nWB,
@@ -30,6 +31,11 @@ module MADAM_CPUIF
 	output             ACCESS,
 	output             START,
 	output reg [ 3: 0] WE,
+	//as they will be after this clock, for MADAM_AG
+	output             ACCESS_NX,
+	output             START_NX,
+	output             MERGE_NX,		//the access of a merged I-S cycle: at the CPU's address, not at the next one of the last access
+	output     [ 3: 0] WE_NX,			//(counts only with ACCESS_NX)
 	input              AG_PBI,
 	output AddrGenCtl_t AG_CTL,
 	
@@ -76,6 +82,24 @@ module MADAM_CPUIF
 	bit         EXTRA;
 	bit         BREAK;
 	bit         PAUSE;
+	//(at the end of PHASE2)
+	bit         STRETCH_D,EXTRA_D,BREAK_D;
+	always_comb begin
+		STRETCH_D = STRETCH;
+		EXTRA_D = EXTRA;
+		BREAK_D = BREAK;
+		//A non-sequential access to RAM takes one more bus frame than the two of the core: the FZ-10 spends about
+		//60 ns more on it (bench 3.0, ARM TEMPS and MEMOIRE PAS). The frame comes before the RAS frame.
+		if (!nMREQ && !SEQ && !SLOW_WAIT && !STRETCH && !EXTRA && A < 32'h00300000 && !nRW && !ICYCLE) EXTRA_D = 1;
+		else if (!nMREQ && !SEQ && !SLOW_WAIT && !STRETCH && !EXTRA) STRETCH_D = 1;
+		else if (EXTRA) begin EXTRA_D = 0; STRETCH_D = 1; end
+		else if (GRANT) STRETCH_D = 0;
+
+		if (!GRANT && !BREAK) BREAK_D = 1;
+		else if (GRANT && CPU_PB && !(ICYCLE && SEQ) && !STRETCH && !EXTRA && !BREAK) BREAK_D = 1;
+		else if (GRANT && CPU_SPORT && !STRETCH && !EXTRA && !BREAK) STRETCH_D = 1;
+		else if (GRANT) BREAK_D = 0;
+	end
 	always @(posedge CLK or negedge RST_N) begin
 		if (!RST_N) begin
 			STRETCH <= 1;
@@ -91,17 +115,9 @@ module MADAM_CPUIF
 		end
 		else if (EN && CE_R) begin
 			if (PHASE2) begin
-				//A non-sequential access to RAM takes one more bus frame than the two of the core: the FZ-10 spends about
-				//60 ns more on it (bench 3.0, ARM TEMPS and MEMOIRE PAS). The frame comes before the RAS frame.
-				if (!nMREQ && !SEQ && !SLOW_WAIT && !STRETCH && !EXTRA && A < 32'h00300000 && !nRW && !ICYCLE) EXTRA <= 1;
-				else if (!nMREQ && !SEQ && !SLOW_WAIT && !STRETCH && !EXTRA) STRETCH <= 1;
-				else if (EXTRA) begin EXTRA <= 0; STRETCH <= 1; end
-				else if (GRANT) STRETCH <= 0;
-				
-				if (!GRANT && !BREAK) BREAK <= 1;
-				else if (GRANT && CPU_PB && !(ICYCLE && SEQ) && !STRETCH && !EXTRA && !BREAK) BREAK <= 1;
-				else if (GRANT && CPU_SPORT && !STRETCH && !EXTRA && !BREAK) STRETCH <= 1;
-				else if (GRANT) BREAK <= 0;
+				STRETCH <= STRETCH_D;
+				EXTRA <= EXTRA_D;
+				BREAK <= BREAK_D;
 			end
 		end
 	end 
@@ -136,6 +152,17 @@ module MADAM_CPUIF
 		SEQ_R <= SEQ;
 	end
 	assign START = (STRETCH | BREAK | (ICYCLE && SEQ_R)) & PHASE2;
+
+	//ACCESS, START and the merged cycle as the registers above will give them after this clock (SEQ_R is then SEQ)
+	wire        ST_UPD = EN && CE_R && PHASE2;
+	wire        CY_UPD = EN && CPU_PH2 && GRANT && !STRETCH && !EXTRA && !BREAK;
+	wire        STRETCH_N = ST_UPD ? STRETCH_D : STRETCH;
+	wire        EXTRA_N = ST_UPD ? EXTRA_D : EXTRA;
+	wire        BREAK_N = ST_UPD ? BREAK_D : BREAK;
+	wire        ICYCLE_N = CY_UPD ? (nMREQ & ~SEQ) : ICYCLE;
+	assign ACCESS_NX = ~(STRETCH_N | EXTRA_N | BREAK_N | ICYCLE_N);
+	assign START_NX = (STRETCH_N | BREAK_N | (ICYCLE_N && SEQ)) & (EN && CE_R ? PHASE2_D : PHASE2);
+	assign MERGE_NX = CY_UPD ? (ICYCLE & ~nMREQ & SEQ) : (ICYCLE_PREV & SCYCLE);
 	
 	bit         EXEC;
 	always @(posedge CLK or negedge RST_N) begin
@@ -200,6 +227,11 @@ module MADAM_CPUIF
 		end
 	end
 	assign WE = ({~A_FF[1]&~A_FF[0],~A_FF[1]&A_FF[0],A_FF[1]&~A_FF[0],A_FF[1]&A_FF[0]} | {4{nWB_FF}}) & {4{~STRETCH&~EXTRA&~BREAK&nRW_FF}};
+
+	wire [ 1: 0] A_N = PHASE1 && CE_R && !ACCESS ? A[1:0] : A_FF[1:0];
+	wire         nWB_N = PHASE1 && CE_R ? nWB : nWB_FF;
+	wire         nRW_N = PHASE1 && CE_R ? nRW : nRW_FF;
+	assign WE_NX = ({~A_N[1]&~A_N[0],~A_N[1]&A_N[0],A_N[1]&~A_N[0],A_N[1]&A_N[0]} | {4{nWB_N}}) & {4{nRW_N}};
 	
 	assign MCLK_PH1 = CPU_PH1 && GRANT && !STRETCH && !EXTRA && !BREAK && !PAUSE;
 	assign MCLK_PH2 = CPU_PH2 && GRANT && !STRETCH && !EXTRA && !BREAK && !PAUSE;

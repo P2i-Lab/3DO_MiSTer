@@ -9,9 +9,9 @@ module MADAM_SLOWBUS
 	input              CE_R,
 	input              CE_F,
 	
-	input      [31:16] ADDR,
+	input              SRAM_SEL,
+	input              ROM_SEL,
 	input              WR,
-	input              SEL,
 	input      [31: 0] MDTI,
 	output     [31: 0] MDTO,
 	
@@ -22,9 +22,6 @@ module MADAM_SLOWBUS
 	output             SRAMR_N
 );
 
-	wire SRAM_SEL = (SEL && ADDR[20] && ADDR[19:18] == 2'b01);
-	wire ROM_SEL = (SEL && !ADDR[20]);
-	
 	always @(posedge CLK) begin
 		PDO <= MDTI[7:0];
 	end

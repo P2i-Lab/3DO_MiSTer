@@ -136,6 +136,14 @@ module MADAM
 	AddrGenCtl_t DMA_CTL;
 	AddrGenCtl_t DMA_CTL2_NX;		//(the arbiter's DMA control and CPU grant of the next clock, for the DMA stack read a clock ahead)
 	bit          CPU_GRANT_NX;
+	//as they will be after a clock with CE_R (_D) or after this clock (_NX), for the memory signals of MADAM_AG
+	bit          PHASE1_D,PHASE2_D;
+	bit          CPU_GRANT_D,EXTP_GRANT_D,SE_GRANT_D,PLAYER_GRANT_D;
+	bit          DMA_ADDR_SEL_D;
+	bit          CPU_ACCESS_NX,CPU_START_NX,CPU_MERGE_NX;
+	bit  [ 3: 0] CPU_WE_NX;
+	bit  [23: 1] SE_ADDR_A_D,SE_ADDR_B_D;
+	bit          SE_WRITE_A_D,SE_WRITE_B_D,SE_DRAW_B_D;
 	
 	//CPU
 	bit          CPU_GRANT;
@@ -469,8 +477,14 @@ module MADAM
 	wire CPU_VRAM_SEL  = (A[31:24] == 8'h00 && A[23:0] >= VRAM_START   && A[23:0] <= VRAM_END              );
 	wire CPU_CLIO_SEL = (A[31:20] == 12'h034);
 	wire CPU_SLOW_SEL = (A[31:20] == 12'h030 || A[31:20] == 12'h031 || (A[31:20] == 12'h000 && BOOT_ROM));
-	wire CPU_SPORT_SEL = (A[31:20] == 12'h032 && CPU_GRANT);
-	assign SPORT_CPU = CPU_SPORT_SEL;
+	wire CPU_SPORT_SEL = (A[31:20] == 12'h032);
+	//(a register, timing; with the CPU's address before the clock: right whenever the CPU has a RAS there, see MADAM_AG)
+	bit  SPORT_CPU_R;
+	always @(posedge CLK or negedge RST_N) begin
+		if (!RST_N) SPORT_CPU_R <= 0;
+		else SPORT_CPU_R <= CPU_SPORT_SEL && CPU_GRANT_NX;
+	end
+	assign SPORT_CPU = SPORT_CPU_R;
 	//the CPU's address is in the VRAM or its serial port (the arbiter keeps it off the bus while the VRAM is busy)
 	wire CPU_VRAM_ACC = CPU_VRAM_SEL || (A[31:20] == 12'h032);
 
@@ -536,6 +550,13 @@ module MADAM
 		.DMA_CTL(DMA_CTL),
 		.CPU_GRANT_NX(CPU_GRANT_NX),
 		.DMA_CTL2_NX(DMA_CTL2_NX),
+		.PHASE1_D(PHASE1_D),
+		.PHASE2_D(PHASE2_D),
+		.CPU_GRANT_D(CPU_GRANT_D),
+		.EXTP_GRANT_D(EXTP_GRANT_D),
+		.SE_GRANT_D(SE_GRANT_D),
+		.PLAYER_GRANT_D(PLAYER_GRANT_D),
+		.DMA_ADDR_SEL_D(DMA_ADDR_SEL_D),
 
 		.DBG_EXT(DBG_EXT)
 	);
@@ -551,7 +572,8 @@ module MADAM
 		
 		.PHASE1(PHASE1),
 		.PHASE2(PHASE2),
-		
+		.PHASE2_D(PHASE2_D),
+
 		.A(A),
 		.nRW(nRW),
 		.nWB(nWB),
@@ -570,6 +592,10 @@ module MADAM
 		.ACCESS(CPU_ACCESS),
 		.START(CPU_START),
 		.WE(CPU_WE),
+		.ACCESS_NX(CPU_ACCESS_NX),
+		.START_NX(CPU_START_NX),
+		.MERGE_NX(CPU_MERGE_NX),
+		.WE_NX(CPU_WE_NX),
 		.AG_PBI(AG_PBI),
 		.AG_CTL(CPU_AG_CTL),
 		
@@ -623,9 +649,8 @@ module MADAM
 	);
 	
 	bit  [31: 0] A_FF;
+	bit          A_LATCH;
 	always @(posedge CLK or negedge RST_N) begin
-		bit          A_LATCH;
-		
 		if (!RST_N) begin
 			A_LATCH <= 1;
 			A_FF <= '0;
@@ -650,33 +675,36 @@ module MADAM
 		.PHASE1(PHASE1),
 		.PHASE2(PHASE2),
 		
+		.PHASE1_D(PHASE1_D),
+		.PHASE2_D(PHASE2_D),
+		.CPU_GRANT_D(CPU_GRANT_D),
+		.EXTP_GRANT_D(EXTP_GRANT_D),
+		.SE_GRANT_D(SE_GRANT_D),
+		.PLAYER_GRANT_D(PLAYER_GRANT_D),
+		.DMA_ADDR_SEL_D(DMA_ADDR_SEL_D),
+
 		.CPU_ADDR(A_FF[23:2]),
-		.CPU_ACCESS(CPU_ACCESS),
-		.CPU_START(CPU_START),
+		.CPU_ADDR_NX(A_LATCH ? A[14:13] : A_FF[14:13]),
+		.CPU_ACCESS_NX(CPU_ACCESS_NX),
+		.CPU_START_NX(CPU_START_NX),
+		.CPU_MERGE_NX(CPU_MERGE_NX),
+		.CPU_WE_NX(CPU_WE_NX),
 		.CPU_DRAM0_SEL(CPU_DRAM0_SEL),
 		.CPU_DRAM1_SEL(CPU_DRAM1_SEL),
 		.CPU_VRAM_SEL(CPU_VRAM_SEL),
 		.CPU_SPORT_SEL(CPU_SPORT_SEL),
 		.CPU_WE(CPU_WE),
-		.CPU_GRANT(CPU_GRANT),
-		
+
 		.MEM_SIZE(MSYS[6:0]),
 		.MEM_SIZE_NX(MSYS_NX[6:0]),
 		.DRAM_EN(~BOOT_ROM),
 		
-		.EXTP_GRANT(EXTP_GRANT),
-		
-		.SE_ADDR_A(SE_ADDR_A),
-		.SE_ADDR_B(SE_ADDR_B),
-		.SE_RAS_A(SE_RAS_A),
-		.SE_RAS_B(SE_RAS_B),
-		.SE_WRITE_A(SE_WRITE_A),
-		.SE_WRITE_B(SE_WRITE_B),
-		.SE_READ(SE_READ),
-		.SE_GRANT(SE_GRANT),
-		
-		.PLAYER_GRANT(PLAYER_GRANT),
-		
+		.SE_ADDR_A_D(SE_ADDR_A_D),
+		.SE_ADDR_B_D(SE_ADDR_B_D),
+		.SE_WRITE_A_D(SE_WRITE_A_D),
+		.SE_WRITE_B_D(SE_WRITE_B_D),
+		.SE_DRAW_B_D(SE_DRAW_B_D),
+
 		.LINE0(SPORT_LINE0),
 		.CLUTWR_FORCE(CLUTWR_FORCE),
 		.VIDOUT_PFL(VIDOUT_PFL),
@@ -751,6 +779,11 @@ module MADAM
 		.CFB_WRITE_A(SE_WRITE_A),
 		.CFB_WRITE_B(SE_WRITE_B),
 		.CFB_READ(SE_READ),
+		.CFB_ADDR_A_D(SE_ADDR_A_D),
+		.CFB_ADDR_B_D(SE_ADDR_B_D),
+		.CFB_WRITE_A_D(SE_WRITE_A_D),
+		.CFB_WRITE_B_D(SE_WRITE_B_D),
+		.CFB_DRAW_B_D(SE_DRAW_B_D),
 		
 		.INT_REQ(~MIRQ_N),
 		
@@ -854,6 +887,17 @@ module MADAM
 	assign PB_INT = PLAYER_INT;
 	
 	bit  [31: 0] SLOW_MDTO;
+	//(the selects and the direction of the slow bus are registers, timing: with the CPU's address and direction before the clock and
+	//its ACCESS after it; right whenever there is an access, as for the memory banks in MADAM_AG)
+	bit          SLOW_SRAM,SLOW_ROM,SLOW_WR;
+	always @(posedge CLK or negedge RST_N) begin
+		if (!RST_N) {SLOW_SRAM,SLOW_ROM,SLOW_WR} <= '0;
+		else begin
+			SLOW_SRAM <= CPU_ACCESS_NX && A[31:20] == 12'h031 && A[19:18] == 2'b01;
+			SLOW_ROM <= CPU_ACCESS_NX && CPU_SLOW_SEL && !A[20];
+			SLOW_WR <= nRW;
+		end
+	end
 	MADAM_SLOWBUS SLOWBUS
 	(
 		.CLK(CLK),
@@ -863,9 +907,9 @@ module MADAM
 		.CE_R(CE_R),
 		.CE_F(CE_F),
 		
-		.ADDR(A[31:16]),
-		.WR(nRW),
-		.SEL(CPU_SLOW_SEL & CPU_ACCESS),
+		.SRAM_SEL(SLOW_SRAM),
+		.ROM_SEL(SLOW_ROM),
+		.WR(SLOW_WR),
 		.MDTI(CPU_DI),
 		.MDTO(SLOW_MDTO),
 		

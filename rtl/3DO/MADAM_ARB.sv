@@ -69,6 +69,14 @@ module MADAM_ARB
 	//CPU_GRANT and DMA_CTL2 as they will be after this clock (MADAM_AG reads the DMA stack a clock ahead, at the address of the next clock)
 	output             CPU_GRANT_NX,
 	output AddrGenCtl_t DMA_CTL2_NX,
+	//The phases, the grants and the address select as they will be after a clock with CE_R (MADAM_AG works out the memory signals ahead)
+	output             PHASE1_D,
+	output             PHASE2_D,
+	output             CPU_GRANT_D,
+	output             EXTP_GRANT_D,
+	output             SE_GRANT_D,
+	output             PLAYER_GRANT_D,
+	output             DMA_ADDR_SEL_D,
 	input      [ 3: 0] DBG_EXT
 	
 `ifdef DEBUG
@@ -82,17 +90,8 @@ module MADAM_ARB
 			PHASE2 <= 0;
 		end
 		else if (EN && CE_R) begin
-			if (BUS_ST == EXTP_PREINIT1 || BUS_ST == EXTP_PREINIT3 || 
-			    BUS_ST == PLAY_PREINIT1 || BUS_ST == PLAY_PREINIT3 || BUS_ST == REF_PREINIT1 || 
-			    BUS_ST == CLUT_PREINIT1 || BUS_ST == VID_PREINIT1 || BUS_ST == VID_MIDPREINIT1 ||
-				 BUS_ST == SCOB_PREINIT1 || BUS_ST == SCOB_PREINIT3 || BUS_ST == SCOB_PREINIT5 || BUS_ST == SCOB_PREINIT7 ||
-				 BUS_ST == SPR_PREINIT1 || BUS_ST == SPR_PREINIT3) begin
-				PHASE1 <= 0;
-				PHASE2 <= 1;
-			end else begin
-				PHASE1 <= ~PHASE1;
-				PHASE2 <= PHASE1;
-			end
+			PHASE1 <= PHASE1_D;
+			PHASE2 <= PHASE2_D;
 		end
 	end 
 	
@@ -106,9 +105,20 @@ module MADAM_ARB
 	wire CEL_HOLD = VRAM_SP_BUSY;
 	wire HI_PRIO_REQ = VIDMID_REQ | CLUTWR_REQ | VIDOUT_REQ | REFRESH_REQ | PLAYER_REQ | EXTP_REQ | SPRPAUS_REQ;
 	BusState_t  BUS_ST;
-	bit         CPU_GRANT_INT;		//(declared out of the block below for CPU_GRANT_NX)
+	wire        PREINIT = (BUS_ST == EXTP_PREINIT1 || BUS_ST == EXTP_PREINIT3 ||
+	                       BUS_ST == PLAY_PREINIT1 || BUS_ST == PLAY_PREINIT3 || BUS_ST == REF_PREINIT1 ||
+	                       BUS_ST == CLUT_PREINIT1 || BUS_ST == VID_PREINIT1 || BUS_ST == VID_MIDPREINIT1 ||
+	                       BUS_ST == SCOB_PREINIT1 || BUS_ST == SCOB_PREINIT3 || BUS_ST == SCOB_PREINIT5 || BUS_ST == SCOB_PREINIT7 ||
+	                       BUS_ST == SPR_PREINIT1 || BUS_ST == SPR_PREINIT3);
+	assign PHASE1_D = PREINIT ? 1'b0 : ~PHASE1;
+	assign PHASE2_D = PREINIT ? 1'b1 : PHASE1;
+	bit         CPU_GRANT_INT;		//(declared out of the block below for CPU_GRANT_NX, the others for the _D outputs)
+	bit         EXTP_GRANT_INT,SE_GRANT_INT,SPORT_GRANT_INT,PLAYER_GRANT_INT;
+	assign CPU_GRANT_D = CPU_GRANT_INT;
+	assign EXTP_GRANT_D = EXTP_GRANT_INT;
+	assign SE_GRANT_D = SE_GRANT_INT;
+	assign PLAYER_GRANT_D = PLAYER_GRANT_INT;
 	always @(posedge CLK or negedge RST_N) begin
-		bit         EXTP_GRANT_INT,SE_GRANT_INT,SPORT_GRANT_INT,PLAYER_GRANT_INT;
 		bit         BUS_PB_INT;
 		BusState_t  PB_NEXT_ST;
 		bit         SE_RUN;
@@ -829,6 +839,7 @@ module MADAM_ARB
 	end
 	assign DMA_CTL2_NX  = !RST_N ? '0   : (EN && CE_R) ? DMA_CTL2_D    : DMA_CTL2;
 	assign CPU_GRANT_NX = !RST_N ? 1'b1 : (EN && CE_R) ? CPU_GRANT_INT : CPU_GRANT;
+	assign DMA_ADDR_SEL_D = DMA_CTL2_D.DMA_ADDR_SEL;
 	always_comb begin
 		begin
 			DMA_CTL2_D = '0;

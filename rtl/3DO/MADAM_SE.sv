@@ -32,7 +32,13 @@ module MADAM_SE
 	output             CFB_WRITE_A,
 	output             CFB_WRITE_B,
 	output             CFB_READ,
-	
+	//as they will be after a clock with CE_R, for MADAM_AG
+	output     [23: 1] CFB_ADDR_A_D,
+	output     [23: 1] CFB_ADDR_B_D,
+	output             CFB_WRITE_A_D,
+	output             CFB_WRITE_B_D,
+	output             CFB_DRAW_B_D,
+
 	input              INT_REQ,
 	
 	output reg [ 2: 0] SCOBLD_REQ,
@@ -2472,8 +2478,21 @@ module MADAM_SE
 
 	bit  [23: 1] DST_ADDR_A,DST_ADDR_B;
 	bit          DST_WRITE_A,DST_WRITE_B;
+	bit  [23: 1] ADDR_FF_A,ADDR_FF_B;
+	bit  [20: 0] YOFFS1_A,YOFFS2_A,YOFFS1_B,YOFFS2_B;
+	wire [23: 1] DST_ADDR_A_NEW = ADDR_FF_A + {YOFFS1_A,1'b0} + {YOFFS2_A,1'b0};
+	wire [23: 1] DST_ADDR_B_NEW = ADDR_FF_B + {YOFFS1_B,1'b0} + {YOFFS2_B,1'b0};
 	bit          DST_READ;
 	bit          DST_LAST_A,DST_LAST_B,DST_SUSPEND;
+	wire         DST_LOAD_A = DRAW_A_FF && (BUS_STATE == CFB_INIT0 || BUS_STATE_FF == CFB_INIT1 || BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1);
+	wire         DST_LOAD_B = DRAW_B_FF && (BUS_STATE == CFB_INIT0 || BUS_STATE_FF == CFB_INIT1 || BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1);
+	wire         DST_WR_SET = (BUS_STATE_FF == CFB_INIT1) || ((BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1) && !DST_LAST_A && !DST_SUSPEND);
+	wire         DST_WR_CLR = (BUS_STATE_FF == CFB_INIT0) || (BUS_STATE_FF == CFB_WRITE1);
+	assign CFB_ADDR_A_D  = DST_LOAD_A ? DST_ADDR_A_NEW : DST_ADDR_A;
+	assign CFB_ADDR_B_D  = DST_LOAD_B ? DST_ADDR_B_NEW : DST_ADDR_B;
+	assign CFB_WRITE_A_D = (DST_WR_SET && DRAW_A_FF) || (DST_WRITE_A && !DST_WR_CLR);
+	assign CFB_WRITE_B_D = (DST_WR_SET && DRAW_B_FF) || (DST_WRITE_B && !DST_WR_CLR);
+	assign CFB_DRAW_B_D  = XY_FIFO_B_DRAW;
 	bit  [ 3: 0] DST_BURST_CNT;	//experiment ex5: pixels written in this draw burst
 	bit          EX16_BURST_RD;	//ex16: this draw burst has read the frame buffer (blended pixels)
 	bit          EX16_STRETCH;	//ex16: a source pixel of this cel covers more than 1.125 screen pixels (TSK_AREA, 16 fractional bits)
@@ -2481,9 +2500,6 @@ module MADAM_SE
 	always @(posedge CLK or negedge RST_N) begin	
 		bit  [ 3: 0] G1,G2;
 		bit  [23: 2] BASE;
-		bit  [23: 1] ADDR_FF_A,ADDR_FF_B;
-		bit  [20: 0] YOFFS1_A,YOFFS2_A,YOFFS1_B,YOFFS2_B;
-		bit  [23: 1] DST_ADDR_A_NEW,DST_ADDR_B_NEW;
 		bit  [23:11] DST_PAGE_A,DST_PAGE_B;
 		bit          DST_PB_A,DST_PB_B;
 		
@@ -2526,12 +2542,10 @@ module MADAM_SE
 			DRAW_B_FF <= XY_FIFO_B_DRAW;
 			
 			//step2
-			DST_ADDR_A_NEW = ADDR_FF_A + {YOFFS1_A,1'b0} + {YOFFS2_A,1'b0};
-			DST_ADDR_B_NEW = ADDR_FF_B + {YOFFS1_B,1'b0} + {YOFFS2_B,1'b0};
 			if (DRAW_A_FF  && (BUS_STATE_FF == CFB_INIT0)) begin DST_PAGE_A <= DST_ADDR_A_NEW[23:11]; end
 			if (DRAW_B_FF  && (BUS_STATE_FF == CFB_INIT0)) begin DST_PAGE_B <= DST_ADDR_B_NEW[23:11]; end
-			if (DRAW_A_FF  && (BUS_STATE == CFB_INIT0 || BUS_STATE_FF == CFB_INIT1 || BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1)) begin DST_ADDR_A <= DST_ADDR_A_NEW; DST_PB_A <= &DST_ADDR_A_NEW[10:2]; end
-			if (DRAW_B_FF  && (BUS_STATE == CFB_INIT0 || BUS_STATE_FF == CFB_INIT1 || BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1)) begin DST_ADDR_B <= DST_ADDR_B_NEW; DST_PB_B <= &DST_ADDR_B_NEW[10:2]; end
+			if (DST_LOAD_A) begin DST_ADDR_A <= DST_ADDR_A_NEW; DST_PB_A <= &DST_ADDR_A_NEW[10:2]; end
+			if (DST_LOAD_B) begin DST_ADDR_B <= DST_ADDR_B_NEW; DST_PB_B <= &DST_ADDR_B_NEW[10:2]; end
 			if (SPR_NEXT) {DST_PB_A,DST_PB_B} <= '0;	//a page end left by the previous cel (by an engine this cel does not use) would stop every burst after one pixel
 			DST_READ <= DOLO_CYCLE;
 			if (BUS_STATE_FF == CFB_WRITE0 && (XY_FIFO_A_EMPTY || DST_PB_A || DST_PB_B || (DST_BURST_CNT == 4'd15 && !SCOB_FLAG.PACKED && (EX16_BURST_RD || !EX16_STRETCH))) && !DST_LAST_A) DST_LAST_A <= 1;	//experiment ex5: 16 pixels at most; ex16: not for a stretched solid cel
@@ -2542,15 +2556,9 @@ module MADAM_SE
 			if (CFB_SUSPEND && BUS_STATE_FF == CFB_WRITE0 && !DST_SUSPEND) begin DST_SUSPEND <= 1; end
 			if (BUS_STATE_FF == CFB_INIT0) {DST_LAST_A,DST_LAST_B,DST_SUSPEND} <= '0;
 			
-			if (BUS_STATE_FF == CFB_INIT0 || BUS_STATE_FF == CFB_WRITE1) DST_WRITE_A <= 0;
-			if ((BUS_STATE_FF == CFB_INIT1 && DRAW_A_FF) || ((BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1) && DRAW_A_FF && !DST_LAST_A && !DST_SUSPEND)) begin
-				DST_WRITE_A <= 1;
-			end
+			DST_WRITE_A <= CFB_WRITE_A_D;
 			
-			if (BUS_STATE_FF == CFB_INIT0 || BUS_STATE_FF == CFB_WRITE1) DST_WRITE_B <= 0;
-			if ((BUS_STATE_FF == CFB_INIT1 && DRAW_B_FF) || ((BUS_STATE_FF == CFB_WRITE1 || BUS_STATE_FF == CFB_READ1) && DRAW_B_FF && !DST_LAST_A && !DST_SUSPEND)) begin
-				DST_WRITE_B <= 1;
-			end
+			DST_WRITE_B <= CFB_WRITE_B_D;
 			
 `ifdef DEBUG
 			DBG_DRAW_OUT <= 0;

@@ -176,8 +176,6 @@ module sdram
 		bit        PALL;	//precharge all banks
 		bit        MAIN;	//a column access of the main bus (its row is checked before it goes out)
 		bit        CH;		//its channel: 0 left, 1 right
-		bit [ 1:0] OBANK;	//the bank and row its channel has open (they do not change in the clock the access is taken)
-		bit [22:11] OROW;
 	} state_t;
 	state_t state[6];
 	reg [ 3: 0] st_num;
@@ -354,12 +352,35 @@ module sdram
 	//A read starts when its request rises or when the phase changes with the request still up. The right word
 	//goes one clock after the left one when both start together.
 	reg          l_rd_o = 0,r_rd_o = 0,r_pend = 0,sync_o = 0;
-	wire         l_rd = lras && lcode == 4'h1;
-	wire         r_rd = rras && rcode == 4'h1;
+	//(a code has one bit, start 8, refresh 4, write 2, read 1, or is 12: refresh with start)
+	wire         l_rd = lras && lcode[0];
+	wire         r_rd = rras && rcode[0];
 	wire         phase_edge = sync != sync_o;
 	wire         l_go = l_rd && (!l_rd_o || phase_edge) && lpage_opened;
 	wire         r_new = r_rd && (!r_rd_o || phase_edge) && rpage_opened;
 	wire         r_go = r_pend || (r_new && !l_go);
+	//The other accesses of the slots. The strobes, codes and addresses of the bus arrive late in the clock: each field of state[0]
+	//is a choice made once, at the end, of them and of what the registers say (timing)
+	wire         l_ras = st_num[2:0] == 3'd5 && lras && lcode[3] && !lcode[2];
+	wire         r_ras = st_num[2:0] == 3'd6 && rras && rcode[3] && !rcode[2];
+	wire         l_wr = (st_num[2:0] == 3'd2 || st_num[2:0] == 3'd6) && lpage_opened && lras && lcode[1];
+	wire         r_wr = (st_num[2:0] == 3'd3 || st_num[2:0] == 3'd7) && rpage_opened && rras && rcode[1];
+	//the console's refresh cycle, or one that is due while the bus has no cycle
+	//(not while a row is open: a session for kept writes can leave one open just before the console's refresh cycle,
+	//whose RAS keeps the slot precharges away; the refresh is then owed, rfs_pend)
+	wire         b_rfs = st_num[2:0] == 3'd4 && !lpage_opened && !rpage_opened &&
+	                     (lras ? lcode[2] : !rras && lcode == 4'h0 && rcode == 4'h0 && rfs_pend != 4'h0);
+	wire         l_pre = st_num[2:0] == 3'd0 && lpage_opened && w8_lwr == 2'd0 && !lras;
+	wire         r_pre = st_num[2:0] == 3'd1 && rpage_opened && w8_rwr == 2'd0 && !rras;
+	//fix_w8: a kept write goes out (not 2 or 3 clocks after a read: its data is then on DQ)
+	wire         w8_ok = st_num == 4'd8 && (w8_lp || w8_rp) && !(state[2].RDL || state[2].RDR || state[3].RDL || state[3].RDR);
+	wire         w8_go = w8_ok && !l_go && !r_go && (lras || !lpage_opened);
+	wire         s_main = l_go || r_new || r_pend || l_wr || r_wr || w8_go;	//(l_go || r_go || ...)
+	wire         s_row = l_ras || r_ras || b_rfs;
+	wire         s_pre = l_pre || r_pre;
+	//the right channel's: the reads, else by the slot (1 its precharge, 3 and 7 its writes, 6 its row)
+	wire         s_right = r_go || (w8_go && !w8_lp) ||
+	                       (!l_go && (st_num[2:0] == 3'd1 || st_num[2:0] == 3'd3 || st_num[2:0] == 3'd7 || (st_num[2:0] == 3'd6 && rcode[3])));
 	reg  [ 2: 0] rw_cnt = '0;
 	assign rd_wait = rw_cnt != '0 || x_cr || r_chk_cr || crw_l || crw_r;
 	always @(posedge clk) begin
@@ -446,8 +467,6 @@ module sdram
 		//left channel's access instead of zero, so that a left access needs no late select and no clear of these registers; timing)
 		state[0].ADDR  <= {laddr,1'b0};
 		state[0].BANK  <= lbank;
-		state[0].OBANK <= lopen_bank;
-		state[0].OROW  <= lopen_row;
 		v_lack <= 0;
 		v_rack <= 0;
 		e_tew_l <= 0;
@@ -765,127 +784,61 @@ module sdram
 			state[0].DATA <= st_num[0] ? din[15:0] : din[31:16];
 			state[0].BE   <= st_num[0] ? rwe : lwe;
 
-			if (lras && lcode == 4'h8 && st_num[2:0] == 3'd5) begin
-				state[0].CMD  <= CTRL_RAS;
-				state[0].ADDR <= {laddr,1'b0};
-				state[0].BANK <= lbank;
+			//The command. The two channels have the same bank and address in every cycle that gives one (they only differ in the video
+			//transfers, whose code is 0), so that the left one's address stands for both
+			state[0].CMD     <= {s_main || s_pre,s_row || s_pre};
+			state[0].ADDR    <= w8_go ? {w8_lp ? w8_la : w8_ra,1'b0} : {laddr,1'b0};
+			state[0].BANK[0] <= s_right;
+			state[0].BANK[1] <= w8_go ? (w8_lp ? w8_lbank[1] : w8_rbank[1]) :
+			                    st_num[2:0] == 3'd1 ? (rras ? rvram : ropen_bank[1]) :
+			                    lras ? lvram && !(st_num[2:0] == 3'd4 && lcode[2]) : st_num[2:0] == 3'd0 && lopen_bank[1];
+			state[0].RDL     <= l_go;
+			state[0].RDR     <= r_go;
+			state[0].WE      <= l_wr || r_wr || w8_go;
+			state[0].RFS     <= b_rfs;
+			state[0].MAIN    <= s_main;
+			state[0].CH      <= s_right;
+
+			if (l_ras) begin
 				lpage_opened <= 1;
 				lopen_bank <= lbank;
 				lopen_row <= laddr[22:11];
 				l_age <= '0;
-`ifdef DEBUG
-				dbg_cross_page <= 0;
-				dbg_open_lpage <= laddr[21:11];
-`endif
 			end
-			if (rras && rcode == 4'h8 && st_num[2:0] == 3'd6) begin
-				state[0].CMD  <= CTRL_RAS;
-				state[0].ADDR <= {raddr,1'b0};
-				state[0].BANK <= rbank;
+			if (r_ras) begin
 				rpage_opened <= 1;
 				ropen_bank <= rbank;
 				ropen_row <= raddr[22:11];
 				r_age <= '0;
-`ifdef DEBUG
-				dbg_cross_page <= 0;
-				dbg_open_rpage <= raddr[21:11];
-`endif
 			end
-
-			if (l_go) begin
-				state[0].CMD  <= CTRL_CAS;
-				state[0].ADDR <= {laddr,1'b0};
-				state[0].RDL  <= 1;
-				state[0].BANK <= lbank;
-				state[0].MAIN <= 1;
-				state[0].CH   <= 0;
-				state[0].OBANK <= lopen_bank;
-				state[0].OROW <= lopen_row;
-`ifdef DEBUG
-				dbg_cross_page <= (dbg_open_lpage != laddr[21:11]);
-`endif
-			end
-			if (r_go) begin
-				state[0].CMD  <= CTRL_CAS;
-				state[0].ADDR <= {raddr,1'b0};
-				state[0].RDR  <= 1;
-				state[0].BANK <= rbank;
-				state[0].MAIN <= 1;
-				state[0].CH   <= 1;
-				state[0].OBANK <= ropen_bank;
-				state[0].OROW <= ropen_row;
-`ifdef DEBUG
-				dbg_cross_page <= (dbg_open_rpage != raddr[21:11]);
-`endif
-			end
-
-			if (lras && lcode == 4'h2 && (st_num[2:0] == 3'd2 || st_num[2:0] == 3'd6) && lpage_opened) begin
-				w8_lt <= 1;	//fix_w8: taken by its slot
-				state[0].CMD  <= CTRL_CAS;
-				state[0].ADDR <= {laddr,1'b0};
-				state[0].WE   <= 1;
-				state[0].BANK <= lbank;
-				state[0].MAIN <= 1;
-				state[0].CH   <= 0;
-				state[0].OBANK <= lopen_bank;
-				state[0].OROW <= lopen_row;
-`ifdef DEBUG
-				dbg_cross_page <= (dbg_open_lpage != laddr[21:11]);
-				if (dbg_open_lpage == (22'h0B9A6C>>11) && laddr[10:2] == ((22'h0B9A6C&22'h0007FF)>>2)) begin
-					dbg_hook <= (din[31:16] == 16'h00FF);
-				end
-`endif
-			end
-			if (rras && rcode == 4'h2 && (st_num[2:0] == 3'd3 || st_num[2:0] == 3'd7) && rpage_opened) begin
-				w8_rt <= 1;	//fix_w8: taken by its slot
-				state[0].CMD  <= CTRL_CAS;
-				state[0].ADDR <= {raddr,1'b0};
-				state[0].WE   <= 1;
-				state[0].BANK <= rbank;
-				state[0].MAIN <= 1;
-				state[0].CH   <= 1;
-				state[0].OBANK <= ropen_bank;
-				state[0].OROW <= ropen_row;
-`ifdef DEBUG
-				dbg_cross_page <= (dbg_open_rpage != raddr[21:11]);
-`endif
-			end
+			if (l_pre) lpage_opened <= 0;	//(not while a session runs: the row it opens for an access to another row stays open for its CAS)
+			if (r_pre) rpage_opened <= 0;
+			if (l_wr) w8_lt <= 1;	//fix_w8: taken by its slot
+			if (r_wr) w8_rt <= 1;
 
 			//fix_w8: a write seen while st_num is saturated is kept, then sent in a clock of that phase without another command
+			//(the address, data and byte mask are taken as long as no write is kept: they count only with one)
 			if (w8_lwr != 2'd0) w8_lwr <= w8_lwr - 2'd1;
 			if (w8_rwr != 2'd0) w8_rwr <= w8_rwr - 2'd1;
-			if (st_num == 4'd8 && lras && lcode == 4'h2 && |lwe && lpage_opened && !w8_ls && !w8_lp && !w8_lt) begin
-				w8_lp <= 1; w8_la <= laddr; w8_ld <= din[31:16]; w8_lbe <= lwe; w8_lbank <= lbank; w8_ls <= 1;
-			end else if (!(lras && lcode == 4'h2 && |lwe)) begin w8_ls <= 0; w8_lt <= 0; end
-			if (st_num == 4'd8 && rras && rcode == 4'h2 && |rwe && rpage_opened && !w8_rs && !w8_rp && !w8_rt) begin
-				w8_rp <= 1; w8_ra <= raddr; w8_rd <= din[15:0]; w8_rbe <= rwe; w8_rbank <= rbank; w8_rs <= 1;
-			end else if (!(rras && rcode == 4'h2 && |rwe)) begin w8_rs <= 0; w8_rt <= 0; end
+			if (!w8_lp) begin w8_la <= laddr; w8_ld <= din[31:16]; w8_lbe <= lwe; w8_lbank <= lbank; end
+			if (!w8_rp) begin w8_ra <= raddr; w8_rd <= din[15:0]; w8_rbe <= rwe; w8_rbank <= rbank; end
+			if (st_num == 4'd8 && lras && lcode[1] && |lwe && lpage_opened && !w8_ls && !w8_lp && !w8_lt) begin
+				w8_lp <= 1; w8_ls <= 1;
+			end else if (!(lras && lcode[1] && |lwe)) begin w8_ls <= 0; w8_lt <= 0; end
+			if (st_num == 4'd8 && rras && rcode[1] && |rwe && rpage_opened && !w8_rs && !w8_rp && !w8_rt) begin
+				w8_rp <= 1; w8_rs <= 1;
+			end else if (!(rras && rcode[1] && |rwe)) begin w8_rs <= 0; w8_rt <= 0; end
 			//(data and byte mask of a kept write by registered signals only, as for the slots: they count only with a write)
 			if (st_num == 4'd8 && w8_lp) begin state[0].DATA <= w8_ld; state[0].BE <= w8_lbe; end
 			else if (st_num == 4'd8 && w8_rp) begin state[0].DATA <= w8_rd; state[0].BE <= w8_rbe; end
 			if (st_num != 4'd8) begin
 				w8_lp <= 0;
 				w8_rp <= 0;
-			//(not 2 or 3 clocks after a read: its data is then on DQ)
-			end else if ((w8_lp || w8_rp) && !l_go && !r_go && !(!lras && lpage_opened) &&
-			             !(state[2].RDL || state[2].RDR || state[3].RDL || state[3].RDR)) begin
-				state[0].CMD  <= CTRL_CAS;
-				state[0].WE   <= 1;
-				state[0].MAIN <= 1;
+			end else if (w8_go) begin
 				if (w8_lp) begin
-					state[0].ADDR  <= {w8_la,1'b0};
-					state[0].BANK  <= w8_lbank;
-					state[0].CH    <= 0;
-					state[0].OBANK <= lopen_bank;
-					state[0].OROW  <= lopen_row;
 					w8_lp <= 0;
 					w8_lwr <= 2'd3;
 				end else begin
-					state[0].ADDR  <= {w8_ra,1'b0};
-					state[0].BANK  <= w8_rbank;
-					state[0].CH    <= 1;
-					state[0].OBANK <= ropen_bank;
-					state[0].OROW  <= ropen_row;
 					w8_rp <= 0;
 					w8_rwr <= 2'd3;
 				end
@@ -924,30 +877,6 @@ module sdram
 				xr_raddr <= state[0].ADDR[22:2];
 			end
 
-			//(not while a row is open: a session for kept writes can leave one open just before the console's refresh cycle,
-			//whose RAS keeps the slot precharges away; the refresh is then owed, rfs_pend)
-			if (lras && (lcode == 4'h4 || lcode == 4'hC) && st_num[2:0] == 3'd4 && !lpage_opened && !rpage_opened) begin
-				state[0].CMD  <= CTRL_RAS;
-				state[0].BANK <= 2'd0;
-				state[0].RFS  <= 1;
-			end
-			else if (!lras && !rras && !lpage_opened && !rpage_opened && lcode == 4'h0 && rcode == 4'h0 && rfs_pend != 4'h0 && st_num[2:0] == 3'd4) begin
-				state[0].CMD  <= CTRL_RAS;
-				state[0].BANK <= 2'd0;
-				state[0].RFS  <= 1;
-			end
-
-			//(not while a session runs: the row a session opens for an access to another row stays open for its CAS)
-			if (!lras && lpage_opened && st_num[2:0] == 3'd0 && !e_active && w8_lwr == 2'd0) begin
-				state[0].CMD  <= CTRL_PRE;
-				state[0].BANK <= lopen_bank;
-				lpage_opened <= 0;
-			end
-			if (!rras && rpage_opened && st_num[2:0] == 3'd1 && !e_active && w8_rwr == 2'd0) begin
-				state[0].CMD  <= CTRL_PRE;
-				state[0].BANK <= ropen_bank;
-				rpage_opened <= 0;
-			end
 		end
 	end
 	always @(posedge clk) begin
