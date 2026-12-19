@@ -18,6 +18,7 @@ module MADAM_ARB
 	input AddrGenCtl_t CPU_AG_CTL,
 	input              CPU_VRAM_ACC,	//the CPU's next access is to the VRAM or its serial port
 	input              VRAM_SP_BUSY,	//the VRAM in SDRAM still works on a copy or a flash write of the CPU
+	input              CPU_SP_HOLD,	//fix_vdl: the CPU's next access is to the serial port and a display-list entry is read soon
 	
 	//AG
 	input              PBI,
@@ -97,7 +98,8 @@ module MADAM_ARB
 	
 	//VRAM in SDRAM: while the VRAM works on a copy or a flash write of the CPU, the CPU's next VRAM access waits here, off
 	//the bus, and not in a memory cycle held by RDY (which pauses the whole console): the video transfers go on time
-	wire CPU_HOLD = CPU_VRAM_ACC && VRAM_SP_BUSY;
+	//fix_vdl: nor does the CPU start a copy or a flash write just before MADAM reads an entry of the display list
+	wire CPU_HOLD = (CPU_VRAM_ACC && VRAM_SP_BUSY) || CPU_SP_HOLD;
 	wire HI_PRIO_REQ = VIDMID_REQ | CLUTWR_REQ | VIDOUT_REQ | REFRESH_REQ | PLAYER_REQ | EXTP_REQ | SPRPAUS_REQ;
 	BusState_t  BUS_ST;
 	bit         CPU_GRANT_INT;		//(declared out of the block below for CPU_GRANT_NX)

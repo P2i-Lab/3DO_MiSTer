@@ -190,6 +190,7 @@ module MADAM
 	bit          VIDOUT_ACK;
 	assign DISP_DMA = CLUTWR_REQ | VIDOUT_REQ | VIDMID_REQ | (BUS_STATE >= CLUT_PREINIT1 && BUS_STATE <= VID_MIDCURR1);	//fix_disp
 	assign DISP_BUS = (BUS_STATE >= CLUT_PREINIT1 && BUS_STATE <= VID_MIDCURR1);	//fix_disp2
+	bit          DISP_SOON;	//fix_vdl: an entry of the display list is asked for soon (MADAM_SPORT)
 	assign REF_BUS = (BUS_STATE == REF_PREINIT1 || BUS_STATE == REF_INIT0 || BUS_STATE == REF_INIT1 || BUS_STATE == REF_WRITE0 ||
 	                  BUS_STATE == REF_WRITE1 || BUS_STATE == REF_WRITE2 || BUS_STATE == REF_WRITE3);	//fix_ref
 	AddrGenCtl_t SPORT_AG_CTL;
@@ -481,6 +482,7 @@ module MADAM
 		.CPU_AG_CTL(CPU_AG_CTL),
 		.CPU_VRAM_ACC(CPU_VRAM_ACC),
 		.VRAM_SP_BUSY(VRAM_SP_BUSY),
+		.CPU_SP_HOLD(DISP_SOON && A[31:20] == 12'h032),	//fix_vdl
 		
 		.PBI(AG_PBI),
 		
@@ -781,6 +783,7 @@ module MADAM
 		
 		.LINE0(SPORT_LINE0),
 		.CLUTWR_REQ(CLUTWR_REQ),
+		.DISP_SOON(DISP_SOON),	//fix_vdl
 		.CLUTWR_ACK(CLUTWR_ACK),
 		.CLUTWR_FORCE(CLUTWR_FORCE),
 		.VIDOUT_REQ(VIDOUT_REQ),

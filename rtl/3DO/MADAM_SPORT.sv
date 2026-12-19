@@ -21,6 +21,7 @@ module MADAM_SPORT
 	input              VSCTXEN,
 	
 	output reg         CLUTWR_REQ,
+	output reg         DISP_SOON,	//fix_vdl: an entry of the display list is asked for at HCOUNT 1279 of this line, soon
 	input              CLUTWR_ACK,
 	input              CLUTWR_FORCE,
 	output reg         VIDOUT_REQ,
@@ -49,6 +50,12 @@ module MADAM_SPORT
 );
 
 	CLUTCtrl_t  CLUT_DMACTL;
+	wire         VG_ON = 1'b1;	//fix_vdl part 1
+	wire         VS_ON = 1'b1;	//fix_vdl part 2
+	wire         VX_ON = 1'b1;	//fix_vdl part 1 goes on to the end of the shift window
+	wire [10: 0] VG_LEN = 11'd1000;	//fix_vdl part 1: 40 us (a copy that loads a row and writes another back: ~33 us)
+	bit  [ 9: 0] CLUT_REQ_V;	//fix_vdl part 2: the line that asked for the entry being read
+	bit          VG_HOLD;	//fix_vdl part 1: from the request of an entry to the end of its shift window
 	
 	BusState_t BUS_STATE_FF;
 	always @(posedge CLK or negedge RST_N) begin		
@@ -131,6 +138,8 @@ module MADAM_SPORT
 			CLUTWR_REQ <= 0;
 			LINE0 <= 0;
 			ALLOW <= 0;
+			DISP_SOON <= 0;
+			VG_HOLD <= 0;
 			// synopsys translate_off
 			LINE <= '0;
 			ENVIDDMA <= 0;
@@ -138,6 +147,11 @@ module MADAM_SPORT
 		end
 		else begin
 			if (EN && VCE) begin
+				//fix_vdl part 1: from VG_LEN before the request of a due entry (HCOUNT 1279) to the end of its shift window (HCOUNT
+				//1467), the CPU starts no copy or flash write of the VRAM: none runs when MADAM reads the entry and shifts its words
+				if (HCOUNT == 11'd1468 - 1) VG_HOLD <= 0;
+				DISP_SOON <= VG_ON && ((ALLOW && CLUTXEN && (LINE == 9'd1 || FC) &&
+				             {1'b0,HCOUNT} + {1'b0,VG_LEN} >= 12'd1279 && HCOUNT <= 11'd1290 - 11'd10 - 1) || (VX_ON && VG_HOLD));
 				if (HCOUNT == 11'd7) begin
 					if (VZ) begin
 						ALLOW <= 0;
@@ -158,6 +172,8 @@ module MADAM_SPORT
 					end
 					if (LINE == 9'd1 || FC) begin
 						PEND <= 1;
+						CLUT_REQ_V <= VCOUNT;	//fix_vdl part 2
+						VG_HOLD <= 1;	//fix_vdl part 1
 					end
 				end
 				
@@ -203,7 +219,9 @@ module MADAM_SPORT
 		end
 		else begin
 			if (EN && CE_R) begin
-				if (CLUT_TRANS) begin
+				//fix_vdl part 2: the colour words of an entry read late (the console stopped MADAM's DMA) are shifted only on the line
+				//that asked for it, before HCOUNT 1467: on a later line they would be taken from whatever the serial register holds
+				if (CLUT_TRANS && (!VS_ON || (VCOUNT == CLUT_REQ_V && HCOUNT < 11'd1468 - 1))) begin
 					PEND <= 1;
 				end
 			end
