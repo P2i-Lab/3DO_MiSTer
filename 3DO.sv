@@ -537,9 +537,36 @@ module emu
 		end
 	end
 
-	//No per-game setting: the whole VRAM is in the SDRAM, so there are no block-RAM windows to place for each game, and the
-	//DSP stops with the console in every game, as the CPU does (on a real 3DO nothing stops; here the console only stops for
-	//its memory, about a microsecond at a time). Five games decode their videos with the DSP and need it (upstream issue #2).
+	//No block-RAM windows to place for each game: the whole VRAM is in the SDRAM.
+	//The DSP stops with the console only in the five games that decode their videos with it (upstream issue #2), as in the
+	//official core. In every other game it runs on while the console waits for its memory, as on a real 3DO, where nothing
+	//stops: the sample clock never stops, so a DSP stopped with the console (vsd49 to vsd66, all games) lost part of each
+	//sample's time and, in busy scenes, the end of some samples: the sound crackled (Space Hulk menu, 2026-12-09).
+	reg          NEED_DSP_PAUSE = 0;
+	reg          disc_new = 0;	//disc info received, setting not applied yet
+	always @(posedge clk_sys) begin
+		reg [31: 0] msf,id;
+	
+		if (cdd_info_download && ioctl_wr) begin
+			if (ioctl_addr == 25'h004) msf[31:16] <= {ioctl_data[7:0],ioctl_data[15:8]};
+			if (ioctl_addr == 25'h006) msf[15: 0] <= {ioctl_data[7:0],ioctl_data[15:8]};
+			if (ioctl_addr == 25'h458) id[31:16] <= {ioctl_data[7:0],ioctl_data[15:8]};
+			if (ioctl_addr == 25'h45A) id[15: 0] <= {ioctl_data[7:0],ioctl_data[15:8]};
+			if (ioctl_addr == 25'h480) disc_new <= 1;
+		end
+		
+		//The setting of a disc applies from a console reset on: at once for a disc loaded with a reset, at the next reset for a
+		//disc swapped while the console runs (the boot ROM restarts the console through the watchdog when the title does not
+		//accept another disc)
+		if (disc_new && reset) begin
+			disc_new <= 0;
+			NEED_DSP_PAUSE <= id == 32'h25609184 ||                          //Blade Force (US)
+			                  (id == 32'h043DCD69 && msf == 32'h69026900) || //Decathlon (US) (Unl)
+			                  id == 32'h0A9B739E ||                          //Killing Time (US) (RE1)
+			                  id == 32'h06065D10 ||                          //Snow Job Starring Tracy Scoggins (US)
+			                  id == 32'h3AC732DE;                            //BattleSport (USA) (Beta) (1995-09-22)
+		end
+	end
 	//The debug overlay still takes window offsets: with VRAM_SDRAM it shows every VRAM address in cyan.
 	wire [ 3: 0] BRAM4_OFFS = 4'h0, BRAM2_OFFS = 4'h4, BRAM1_OFFS = 4'h6;
 	
@@ -660,7 +687,7 @@ module emu
 		.VCLK(clk_vid),
 		.EN(1),
 		.PAUSE(pause),
-		.DSP_PAUSE(pause),
+		.DSP_PAUSE(pause & NEED_DSP_PAUSE),
 		
 		.PAL(PAL),
 		
