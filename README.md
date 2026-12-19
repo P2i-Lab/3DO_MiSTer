@@ -27,7 +27,7 @@ This fork of [srg320's 3DO core](https://github.com/MiSTer-devel/3DO_MiSTer) is 
 
 What a player notices. "Official" means already in srg320's core or in Main_MiSTer, and "proposed" means sent to srg320 and waiting for review. The rest is only in our test cores: the SDRAM core (branch `feat/vram-sdram`, explained below) and the core with the VRAM in the DDR3 (branch `test/kit-20261114i`). "Checked on a MiSTer" means tested on real hardware, not only in simulation.
 
-- **VRAM in the SDRAM module.** The SDRAM core keeps the whole 1 MB of VRAM in the SDRAM module, instead of splitting it between the FPGA's block RAM and the DDR3: regular timing, and no per-game memory table. Explained in the next section. An earlier version, vsd46, was checked on a MiSTer with the test disc 3.7; the current one, vsd57lc9, with Space Hulk and Crime Patrol.
+- **VRAM in the SDRAM module.** The SDRAM core keeps the whole 1 MB of VRAM in the SDRAM module, instead of splitting it between the FPGA's block RAM and the DDR3: regular timing, and no per-game memory table. Explained in the next section. An earlier version, vsd46, was checked on a MiSTer with the test disc 3.7; the current one, vsd57lc9, with Space Hulk, Crime Patrol and Twisted.
 - **Panasonic FZ-10 BIOS.** Games now start with it: before, the console stopped on the 3DO logo. The logo also shows without the blue background and the white lines. Checked on a MiSTer.
 - **Saves.** Main_MiSTer formats a new, empty save file, so games can save from the first run. Before, Need for Speed could say "NVRAM Full". Official (MiSTer-devel/Main_MiSTer#1415).
 - **Audio CDs.** The console's CD player no longer hangs (official, MiSTer-devel/3DO_MiSTer#24), and it plays audio CDs with left and right in place (proposed: MiSTer-devel/3DO_MiSTer#25, MiSTer-devel/3DO_MiSTer#27 and MiSTer-devel/Main_MiSTer#1414). Checked on a MiSTer.
@@ -68,7 +68,7 @@ Branch [`feat/vram-sdram`](https://github.com/P2i-Lab/3DO_MiSTer/tree/feat/vram-
 
 The 24 reference drawings of the test disc give the same CRCs as on the FZ-10. On a real MiSTer, vsd46 ran the 640 cases of the test disc 3.7 with a mean gap of 0.3 % to its simulation.
 
-vsd57lc9 ran 19 games in simulation, for 19 to 93 seconds each: no late line, and no stop of the console longer than 1 µs. On a real MiSTer it was tried in two games so far, Space Hulk (Suicide Mission) and Crime Patrol: no late line either.
+vsd57lc9 ran 19 games in simulation, for 19 to 93 seconds each: no late line, and no stop of the console longer than 1 µs. On a real MiSTer it was tried in three games so far, Space Hulk (Suicide Mission), Crime Patrol and Twisted: no late line either.
 
 **FPGA timing.** The builds of vsd53 and vsd57 met every timing requirement. The build of vsd57lc9 misses one, by 0.144 ns, on the SDRAM clock: at most 26 paths from the console to the SDRAM controller, in the slowest model of Quartus (slow chip, 100 °C). Five placements were tried, and this is the best one. No fault was seen on the MiSTer, but a rare memory error is not excluded: if you see stray dots or if a game freezes, go back to vsd57.
 
