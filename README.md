@@ -74,11 +74,11 @@ This branch of P2i Lab's fork of [srg320's 3DO core](https://github.com/MiSTer-d
 
 ### The SDRAM core: the VRAM in the SDRAM module
 
-Branch [`feat/vram-sdram`](https://github.com/P2i-Lab/3DO_MiSTer/tree/feat/vram-sdram). Its test core, vsd57lc9, can be downloaded from [p2i-lab.com/mister](https://p2i-lab.com/mister/), with the previous one, vsd57; the RBF is not on GitHub.
+Branch [`feat/vram-sdram`](https://github.com/P2i-Lab/3DO_MiSTer/tree/feat/vram-sdram). Its test core, vsd57lc10, can be downloaded from [p2i-lab.com/mister](https://p2i-lab.com/mister/), with the previous one, vsd57; the RBF is not on GitHub.
 
 **Why.** The 3DO has 2 MB of DRAM and 1 MB of VRAM. Games can keep their data and their cels in either, but the picture on the screen must be in the VRAM, and each game chooses where. The VRAM has functions of its own: a serial port that sends the picture to the video, flash writes that clear a whole row, and copies of whole rows. The FPGA of the DE10-Nano has enough block RAM for only 448 KB of it (0x70000 bytes, as the comment in `3DO.sv` says), so the official core keeps three windows of the VRAM, plus its last 16 KB, in block RAM, and the rest in the DDR3. The DDR3 is shared with Linux and the MiSTer scaler, and its delays vary: when the video or the drawing engine waits for it, the console pauses, and data that come too late can show on the screen. So each game's screens must fall inside the block-RAM windows. A table in `3DO.sv` moves the windows for the games that keep their screens elsewhere: 11 games in the official core (upstream 2cf0583), 15 in our test core 1114i. The other games get the default windows.
 
-**What changes.** The whole megabyte of VRAM moves to banks 2 and 3 of the SDRAM module, next to the main memory: the same module as the official core, no extra hardware. The core is alone on that memory, so its timing is regular and predictable, and the per-game window table is not used any more. One list stays, the official core's: in five games that decode their videos with the DSP, the DSP stops with the console. From vsd49 to vsd57 it stopped in every game, and the sound could crackle (corrected in vsd57lc9). If the videos of another game show faults, it may be missing from this list: please report it.
+**What changes.** The whole megabyte of VRAM moves to banks 2 and 3 of the SDRAM module, next to the main memory: the same module as the official core, no extra hardware. The core is alone on that memory, so its timing is regular and predictable, and the per-game window table is not used any more. One list stays, the official core's: in five games that decode their videos with the DSP, the DSP stops with the console. From vsd49 to vsd57 it stopped in every game, and the sound could crackle (corrected in vsd57lc10). If the videos of another game show faults, it may be missing from this list: please report it.
 
 **The challenge.** The SDRAM is slower than block RAM, and a row copy done in the SDRAM would take about 14 µs: the copies of a frame would no longer fit in the vertical blank. `rtl/vram.sv` is rewritten (its header describes the design):
 - Reads and writes of the main bus use the DRAM slots of `rtl/sdram.sv`, in banks 2 and 3.
@@ -94,17 +94,17 @@ Branch [`feat/vram-sdram`](https://github.com/P2i-Lab/3DO_MiSTer/tree/feat/vram-
 - stray dots in the console's audio CD player: a console write seen while the console was stopped in the middle of a memory cycle was lost (corrected in vsd50, checked on a MiSTer);
 - the menus of Crime Patrol and Mad Dog McCree jumped by one line and lost colour words: these games copy their background at the top of each frame from rows that are not in the cache, and MADAM's display-list reads waited behind those copies (corrected in vsd53, checked on a MiSTer);
 - a few stray pixels at the start of the first line of the picture, then the right line shifted to the right (11 pixels in the menu of Mad Dog McCree, one frame in two): just before the picture, the palette's colour words come down the same serial path as the pixels; when the SDRAM delayed them, they came after the line had started and CLIO wrote them as pixels. Now only a word received in the visible part of the line becomes a pixel (corrected in vsd54);
-- a crackling sound, in the menu of Space Hulk for example: since vsd49 the DSP stopped with the console in every game, and the console's short waits cut about 1200 of the 73 000 samples of 100 frames (corrected in vsd57lc9, checked on a MiSTer);
-- green flashes in the 3D corridors of Space Hulk, one frame at a time: the game clears rows while MADAM reads the display-list entry that holds the palette, and the entry came late (corrected in vsd57lc9, checked on a MiSTer);
-- stray lines in Space Hulk: while the CPU cleared a row, an access of the disc's or the sound's DMA to the VRAM could stop the whole console for 16 µs, and a line that started at that moment came late. In simulation, two missions with Genestealers had 5 and 14 late lines, and have none now (corrected in vsd57lc9, checked on a MiSTer);
-- points of an earlier line, for one frame, when a game draws into the very line being shown: each write threw away the words read ahead, and slowed the console as well. In a test program, 1381 wrong points in 30 frames become none (corrected in vsd57lc9);
-- 64 words written into another row after a stop of the console for a refresh, seen only in a test program (corrected in vsd57lc9).
+- a crackling sound, in the menu of Space Hulk for example: since vsd49 the DSP stopped with the console in every game, and the console's short waits cut about 1200 of the 73 000 samples of 100 frames (corrected in vsd57lc10, checked on a MiSTer);
+- green flashes in the 3D corridors of Space Hulk, one frame at a time: the game clears rows while MADAM reads the display-list entry that holds the palette, and the entry came late (corrected in vsd57lc10, checked on a MiSTer);
+- stray lines in Space Hulk: while the CPU cleared a row, an access of the disc's or the sound's DMA to the VRAM could stop the whole console for 16 µs, and a line that started at that moment came late. In simulation, two missions with Genestealers had 5 and 14 late lines, and have none now (corrected in vsd57lc10, checked on a MiSTer);
+- points of an earlier line, for one frame, when a game draws into the very line being shown: each write threw away the words read ahead, and slowed the console as well. In a test program, 1381 wrong points in 30 frames become none (corrected in vsd57lc10);
+- 64 words written into another row after a stop of the console for a refresh, seen only in a test program (corrected in vsd57lc10).
 
 The 24 reference drawings of the test disc give the same CRCs as on the FZ-10. On a real MiSTer, vsd46 ran the 640 cases of the test disc 3.7 with a mean gap of 0.3 % to its simulation.
 
-vsd57lc9 ran 19 games in simulation, for 19 to 93 seconds each: no late line, and no stop of the console longer than 1 µs. On a real MiSTer it was tried in three games so far, Space Hulk (Suicide Mission), Crime Patrol and Twisted: no late line either.
+These corrections ran 19 games in simulation, for 19 to 93 seconds each: no late line, and no stop of the console longer than 1 µs. On a real MiSTer, an earlier build that behaves the same was tried in three games, Space Hulk (Suicide Mission), Crime Patrol and Twisted: no late line either. The build of vsd57lc10 itself has not been tried on a MiSTer yet.
 
-**FPGA timing.** The builds of vsd53 and vsd57 met every timing requirement. The build of vsd57lc9 misses one, by 0.144 ns, on the SDRAM clock: at most 26 paths from the console to the SDRAM controller, in the slowest model of Quartus (slow chip, 100 °C). Five placements were tried, and this is the best one. No fault was seen on the MiSTer, but a rare memory error is not excluded: if you see stray dots or if a game freezes, go back to vsd57.
+**FPGA timing.** The builds of vsd53, vsd57 and vsd57lc10 meet every timing requirement. In vsd57lc10, MADAM works out the memory commands one clock ahead and sends them from registers, at the same moment as before: 0.280 ns are left on the SDRAM clock, and 0.168 ns at the tightest, on the HDMI clock.
 
 **Drawing speed.** vsd47 and vsd48 also change the cel engine, from the disc 3.7 measurements of narrow cels:
 - 16-bit cels ask for source words when 2 are left in the buffer, not 3;
@@ -140,6 +140,7 @@ Commits on top of `test/kit-20261114i`:
 - `380c364`: a line is asked for in time while the console is stopped (vsd57dhq);
 - `af9b8f2`: Line check, a box that counts late lines (vsd57lc6);
 - `7018f27`: the console no longer stops for a whole row copy or clear (vsd57lc8);
-- `0f1bb8a`: drawing into the line being shown keeps its read-ahead (vsd57lc9).
+- `0f1bb8a`: drawing into the line being shown keeps its read-ahead (vsd57lc9);
+- `94139e5`: the SDRAM commands are worked out one clock ahead (vsd57lc10).
 
 Later versions come as new commits on top.
